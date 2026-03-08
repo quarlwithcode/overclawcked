@@ -25,7 +25,7 @@ export class RuntimeExecutor {
    * Execute a job using its configured runtime.
    * Returns the execution result.
    */
-  async execute(job: Job): Promise<ExecutionResult> {
+  async execute(job: Job, onStdoutChunk?: (chunk: string) => void): Promise<ExecutionResult> {
     const runtimeConfig = this.getRuntimeConfig(job.runtime);
     if (!runtimeConfig) {
       return {
@@ -38,7 +38,7 @@ export class RuntimeExecutor {
     }
 
     // Merge job-specific runtime_config with defaults
-    const merged = { ...runtimeConfig, ...job.runtime_config };
+    const merged = { ...runtimeConfig, ...job.runtime_config, onStdoutChunk };
 
     switch (job.runtime) {
       case 'openclaw':
@@ -65,38 +65,43 @@ export class RuntimeExecutor {
     const command = config.command || 'openclaw';
     const args = [...(config.args || ['run']), '--prompt', job.prompt];
 
+    // Pass channel_notify_url so OpenClaw can push its own updates
+    if (config.channel_notify_url) {
+      args.push('--channel-notify-url', config.channel_notify_url);
+    }
+
     // Add session-id if configured (enables session continuity)
     const sessionId = config.session_id || job.runtime_config.session_id;
     if (sessionId) {
       args.push('--session-id', sessionId);
     }
 
-    return this.spawnProcess(command, args, config);
+    return this.spawnProcess(command, args, config, config.onStdoutChunk);
   }
 
   private async executeClaudeCode(job: Job, config: any): Promise<ExecutionResult> {
     // Claude Code CLI: `claude -p "prompt"`
     const command = config.command || 'claude';
     const args = [...(config.args || ['-p']), job.prompt];
-    return this.spawnProcess(command, args, config);
+    return this.spawnProcess(command, args, config, config.onStdoutChunk);
   }
 
   private async executeGeminiCLI(job: Job, config: any): Promise<ExecutionResult> {
     const command = config.command || 'gemini';
     const args = [...(config.args || ['-p']), job.prompt];
-    return this.spawnProcess(command, args, config);
+    return this.spawnProcess(command, args, config, config.onStdoutChunk);
   }
 
   private async executeCodexCLI(job: Job, config: any): Promise<ExecutionResult> {
     const command = config.command || 'codex';
     const args = [...(config.args || ['-q']), job.prompt];
-    return this.spawnProcess(command, args, config);
+    return this.spawnProcess(command, args, config, config.onStdoutChunk);
   }
 
   private async executeShell(job: Job, config: any): Promise<ExecutionResult> {
     const command = config.command || '/bin/bash';
     const args = [...(config.args || ['-c']), job.prompt];
-    return this.spawnProcess(command, args, config);
+    return this.spawnProcess(command, args, config, config.onStdoutChunk);
   }
 
   private async executeHTTP(job: Job, config: any): Promise<ExecutionResult> {
@@ -124,12 +129,12 @@ export class RuntimeExecutor {
   private async executeGenericCLI(job: Job, config: any): Promise<ExecutionResult> {
     const command = config.command;
     const args = [...(config.args || []), job.prompt];
-    return this.spawnProcess(command, args, config);
+    return this.spawnProcess(command, args, config, config.onStdoutChunk);
   }
 
   // ─── Process Spawner ───────────────────────────────────
 
-  private spawnProcess(command: string, args: string[], config: any): Promise<ExecutionResult> {
+  private spawnProcess(command: string, args: string[], config: any, onStdoutChunk?: (chunk: string) => void): Promise<ExecutionResult> {
     return new Promise((resolve) => {
       const startTime = Date.now();
       let stdout = '';
@@ -152,7 +157,13 @@ export class RuntimeExecutor {
           setTimeout(() => proc.kill('SIGKILL'), 5000);
         }, timeout) : null;
 
-        proc.stdout?.on('data', (data) => { stdout += data.toString(); });
+        proc.stdout?.on('data', (data) => {
+          const chunk = data.toString();
+          stdout += chunk;
+          if (onStdoutChunk) {
+            try { onStdoutChunk(chunk); } catch {}
+          }
+        });
         proc.stderr?.on('data', (data) => { stderr += data.toString(); });
 
         proc.on('close', (code) => {

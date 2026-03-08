@@ -310,6 +310,61 @@ describe('RuntimeExecutor', () => {
     });
   });
 
+  // ─── onStdoutChunk callback ─────────────────────────────
+
+  describe('onStdoutChunk callback', () => {
+    it('invokes callback on each stdout chunk', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc as any);
+
+      const chunks: string[] = [];
+      const job = makeJob({ runtime: 'shell', prompt: 'echo hi' });
+      const promise = executor.execute(job, (chunk) => chunks.push(chunk));
+
+      proc.stdout.emit('data', Buffer.from('hello '));
+      proc.stdout.emit('data', Buffer.from('world'));
+      proc.emit('close', 0);
+
+      const result = await promise;
+      expect(result.success).toBe(true);
+      expect(result.output).toBe('hello world');
+      expect(chunks).toEqual(['hello ', 'world']);
+    });
+
+    it('does not break if callback throws', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc as any);
+
+      const job = makeJob({ runtime: 'shell', prompt: 'echo hi' });
+      const promise = executor.execute(job, () => { throw new Error('callback error'); });
+
+      proc.stdout.emit('data', Buffer.from('data'));
+      proc.emit('close', 0);
+
+      const result = await promise;
+      expect(result.success).toBe(true);
+      expect(result.output).toBe('data');
+    });
+
+    it('passes --channel-notify-url to openclaw when configured', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc as any);
+
+      const job = makeJob({
+        runtime: 'openclaw',
+        prompt: 'do task',
+        runtime_config: { channel_notify_url: 'http://notify.test/events' },
+      });
+      const promise = executor.execute(job);
+      proc.emit('close', 0);
+      await promise;
+
+      const args = mockSpawn.mock.calls[0][1] as string[];
+      expect(args).toContain('--channel-notify-url');
+      expect(args).toContain('http://notify.test/events');
+    });
+  });
+
   // ─── buildDiagnosisPrompt ─────────────────────────────
 
   describe('buildDiagnosisPrompt', () => {

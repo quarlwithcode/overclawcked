@@ -241,6 +241,12 @@ export class OverClawck {
       this._db.update(job.id, { runtime_config: job.runtime_config });
     }
 
+    // Pass channel_notify_url into runtime config so OpenClaw receives it
+    if (this.config.channel_notify_url && !job.runtime_config.channel_notify_url) {
+      job = { ...job, runtime_config: { ...job.runtime_config, channel_notify_url: this.config.channel_notify_url } };
+      this._db.update(job.id, { runtime_config: job.runtime_config });
+    }
+
     // Mark as running
     this._db.update(job.id, { status: 'running', started_at: new Date().toISOString() });
     this._db.logEvent(job.id, 'started', `Runtime: ${job.runtime}`);
@@ -256,8 +262,10 @@ export class OverClawck {
       }
     }
 
-    // Execute
-    const result = await this.executor.execute(job);
+    // Execute with live stdout streaming to channel_notify_url
+    const result = await this.executor.execute(job, (chunk: string) => {
+      this._progress.jobStdoutChunk(job.id, job.name, chunk).catch(() => {});
+    });
     const updatedJob = this._db.getById(job.id)!;
 
     if (result.success) {

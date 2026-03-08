@@ -192,6 +192,28 @@ describe('ProgressStreamer', () => {
     expect(body.message).toContain('Deploy');
   });
 
+  it('jobStdoutChunk POSTs chunk to URL', async () => {
+    const streamer = new ProgressStreamer('http://notify.test/events');
+    await streamer.jobStdoutChunk('job-1', 'Test Job', 'hello world\n');
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://notify.test/events',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(body.event).toBe('job_stdout');
+    expect(body.job_id).toBe('job-1');
+    expect(body.message).toBe('hello world\n');
+    expect(body.metadata.job_name).toBe('Test Job');
+    expect(body.metadata.chunk_size).toBe(12);
+  });
+
+  it('jobStdoutChunk does nothing when no URL configured', async () => {
+    const streamer = new ProgressStreamer('');
+    await streamer.jobStdoutChunk('job-1', 'Test Job', 'hello');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('planFailed emits correct event', async () => {
     const streamer = new ProgressStreamer('http://notify.test/events');
     await streamer.planFailed(makePlan(), 'phase 2 failed');

@@ -139,6 +139,24 @@ export class ProgressStreamer {
     await this.emitSimple('job_failed', `Job "${jobName}" failed: ${error.substring(0, 200)}`, jobId);
   }
 
+  async jobStdoutChunk(jobId: string, jobName: string, chunk: string): Promise<void> {
+    const targetUrl = this.defaultUrl;
+    if (!targetUrl) return;
+    try {
+      await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'job_stdout',
+          job_id: jobId,
+          message: chunk,
+          timestamp: new Date().toISOString(),
+          metadata: { job_name: jobName, chunk_size: chunk.length },
+        }),
+      });
+    } catch {}
+  }
+
   private async emitSimple(event: string, message: string, jobId?: string): Promise<void> {
     const targetUrl = this.defaultUrl;
     if (!targetUrl) return;

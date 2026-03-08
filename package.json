@@ -1,6 +1,6 @@
 {
   "name": "overclawck",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "⚡🦀 Autonomous job queue for AI agents. OverClock your digital employees.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
