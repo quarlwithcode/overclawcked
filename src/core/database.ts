@@ -6,7 +6,7 @@
 import initSqlJs from 'sql.js';
 import path from 'path';
 import fs from 'fs';
-import { Job, JobStatus, JobPriority, QueueStats, JobHistoryRow, OverClawckConfig, DEFAULT_CONFIG } from './types';
+import { Job, JobStatus, JobPriority, QueueStats, JobHistoryRow, OverClawckConfig, DEFAULT_CONFIG, Plan, Phase, PlanTask, ProgressEvent } from './types';
 
 export class OverClawckDB {
   private db!: any;
@@ -72,6 +72,85 @@ export class OverClawckDB {
     this.db.run(`CREATE INDEX IF NOT EXISTS idx_jobs_client ON jobs(client)`);
     this.db.run(`CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at)`);
 
+    // v0.2.0: Add output column to jobs table
+    try { this.db.run("ALTER TABLE jobs ADD COLUMN output TEXT NOT NULL DEFAULT ''"); } catch {}
+
+    // v0.2.0: Plan tables
+    this.db.run(`CREATE TABLE IF NOT EXISTS plans (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      approved_at TEXT,
+      started_at TEXT,
+      completed_at TEXT,
+      client TEXT NOT NULL DEFAULT '',
+      project TEXT NOT NULL DEFAULT '',
+      runtime TEXT NOT NULL DEFAULT 'openclaw',
+      runtime_config TEXT NOT NULL DEFAULT '{}',
+      max_phase_retries INTEGER NOT NULL DEFAULT 2,
+      continue_on_phase_failure INTEGER NOT NULL DEFAULT 0,
+      total_cost_usd REAL NOT NULL DEFAULT 0,
+      total_tokens_in INTEGER NOT NULL DEFAULT 0,
+      total_tokens_out INTEGER NOT NULL DEFAULT 0,
+      spec_version TEXT NOT NULL DEFAULT '0.2.0'
+    )`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status)`);
+
+    this.db.run(`CREATE TABLE IF NOT EXISTS phases (
+      id TEXT PRIMARY KEY,
+      plan_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      order_index INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      started_at TEXT,
+      completed_at TEXT,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      max_retries INTEGER NOT NULL DEFAULT 2,
+      review_prompt TEXT NOT NULL DEFAULT '',
+      review_result TEXT NOT NULL DEFAULT '',
+      continue_on_task_failure INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (plan_id) REFERENCES plans(id)
+    )`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_phases_plan ON phases(plan_id)`);
+
+    this.db.run(`CREATE TABLE IF NOT EXISTS plan_tasks (
+      id TEXT PRIMARY KEY,
+      phase_id TEXT NOT NULL,
+      plan_id TEXT NOT NULL,
+      job_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      order_index INTEGER NOT NULL DEFAULT 0,
+      depends_on_tasks TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      task_type TEXT NOT NULL DEFAULT 'execute',
+      runtime TEXT NOT NULL DEFAULT '',
+      runtime_config TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (phase_id) REFERENCES phases(id),
+      FOREIGN KEY (plan_id) REFERENCES plans(id)
+    )`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_plantasks_phase ON plan_tasks(phase_id)`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_plantasks_plan ON plan_tasks(plan_id)`);
+
+    this.db.run(`CREATE TABLE IF NOT EXISTS plan_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      plan_id TEXT NOT NULL,
+      phase_id TEXT NOT NULL DEFAULT '',
+      task_id TEXT NOT NULL DEFAULT '',
+      job_id TEXT NOT NULL DEFAULT '',
+      event TEXT NOT NULL,
+      message TEXT NOT NULL DEFAULT '',
+      timestamp TEXT NOT NULL DEFAULT (datetime('now')),
+      metadata TEXT NOT NULL DEFAULT '{}',
+      FOREIGN KEY (plan_id) REFERENCES plans(id)
+    )`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_planlog_plan ON plan_log(plan_id)`);
+
     this.db.run(`CREATE TABLE IF NOT EXISTS job_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       job_id TEXT NOT NULL,
@@ -96,9 +175,9 @@ export class OverClawckDB {
 
   insert(job: Job): Job {
     this.db.run(
-      `INSERT INTO jobs (id, name, prompt, priority, runtime, runtime_config, created_at, scheduled_at, started_at, completed_at, status, result, error, retry_count, max_retries, diagnose_count, max_diagnose_retries, continue_on_failure, depends_on, tags, client, project, source, clawck_entry_id, cost_usd, tokens_in, tokens_out, cron, spec_version)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [job.id, job.name, job.prompt, job.priority, job.runtime, JSON.stringify(job.runtime_config), job.created_at, job.scheduled_at, job.started_at, job.completed_at, job.status, job.result, job.error, job.retry_count, job.max_retries, job.diagnose_count, job.max_diagnose_retries, job.continue_on_failure ? 1 : 0, job.depends_on, JSON.stringify(job.tags), job.client, job.project, job.source, job.clawck_entry_id, job.cost_usd, job.tokens_in, job.tokens_out, job.cron, job.spec_version]
+      `INSERT INTO jobs (id, name, prompt, priority, runtime, runtime_config, created_at, scheduled_at, started_at, completed_at, status, result, error, retry_count, max_retries, diagnose_count, max_diagnose_retries, continue_on_failure, depends_on, tags, client, project, source, clawck_entry_id, cost_usd, tokens_in, tokens_out, cron, spec_version, output)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [job.id, job.name, job.prompt, job.priority, job.runtime, JSON.stringify(job.runtime_config), job.created_at, job.scheduled_at, job.started_at, job.completed_at, job.status, job.result, job.error, job.retry_count, job.max_retries, job.diagnose_count, job.max_diagnose_retries, job.continue_on_failure ? 1 : 0, job.depends_on, JSON.stringify(job.tags), job.client, job.project, job.source, job.clawck_entry_id, job.cost_usd, job.tokens_in, job.tokens_out, job.cron, job.spec_version, job.output || '']
     );
     this.logEvent(job.id, 'created', `Priority: ${job.priority}, Runtime: ${job.runtime}`);
     this.save();
@@ -131,6 +210,7 @@ export class OverClawckDB {
       name: v => v,
       scheduled_at: v => v,
       continue_on_failure: v => v ? 1 : 0,
+      output: v => v,
       tags: v => JSON.stringify(v),
       runtime_config: v => JSON.stringify(v),
     };
@@ -181,7 +261,7 @@ export class OverClawckDB {
          END,
          created_at ASC
        LIMIT ?`,
-      [now, limit * 3] // Fetch extra to filter dependencies
+      [now, 200] // Large window so independent ready jobs aren't missed
     );
 
     // Filter out jobs with unmet dependencies
@@ -406,6 +486,323 @@ export class OverClawckDB {
       tokens_out: row.tokens_out,
       cron: row.cron || null,
       spec_version: row.spec_version,
+      output: row.output || '',
+    };
+  }
+
+  // ─── Plan CRUD ──────────────────────────────────────────
+
+  insertPlan(plan: Plan): Plan {
+    this.db.run(
+      `INSERT INTO plans (id, name, description, status, created_at, approved_at, started_at, completed_at, client, project, runtime, runtime_config, max_phase_retries, continue_on_phase_failure, total_cost_usd, total_tokens_in, total_tokens_out, spec_version)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [plan.id, plan.name, plan.description, plan.status, plan.created_at, plan.approved_at, plan.started_at, plan.completed_at, plan.client, plan.project, plan.runtime, JSON.stringify(plan.runtime_config), plan.max_phase_retries, plan.continue_on_phase_failure ? 1 : 0, plan.total_cost_usd, plan.total_tokens_in, plan.total_tokens_out, plan.spec_version]
+    );
+    this.save();
+    return plan;
+  }
+
+  updatePlan(id: string, updates: Partial<Plan>): Plan | null {
+    const existing = this.getPlanById(id);
+    if (!existing) return null;
+
+    const fields: string[] = [];
+    const values: any[] = [];
+
+    const map: Record<string, (v: any) => any> = {
+      name: v => v, description: v => v, status: v => v,
+      approved_at: v => v, started_at: v => v, completed_at: v => v,
+      client: v => v, project: v => v, runtime: v => v,
+      runtime_config: v => JSON.stringify(v),
+      max_phase_retries: v => v,
+      continue_on_phase_failure: v => v ? 1 : 0,
+      total_cost_usd: v => v, total_tokens_in: v => v, total_tokens_out: v => v,
+    };
+
+    for (const [key, transform] of Object.entries(map)) {
+      if ((updates as any)[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        values.push(transform((updates as any)[key]));
+      }
+    }
+    if (fields.length === 0) return existing;
+
+    values.push(id);
+    this.db.run(`UPDATE plans SET ${fields.join(', ')} WHERE id = ?`, values);
+    this.save();
+    return this.getPlanById(id);
+  }
+
+  getPlanById(id: string): Plan | null {
+    const stmt = this.db.prepare('SELECT * FROM plans WHERE id = ?');
+    stmt.bind([id]);
+    if (stmt.step()) { const row = stmt.getAsObject(); stmt.free(); return this.rowToPlan(row); }
+    stmt.free();
+    return null;
+  }
+
+  queryPlans(filters: { status?: string; project?: string; client?: string; limit?: number } = {}): Plan[] {
+    const conds: string[] = [];
+    const params: any[] = [];
+    if (filters.status) { conds.push('status = ?'); params.push(filters.status); }
+    if (filters.project) { conds.push('project = ?'); params.push(filters.project); }
+    if (filters.client) { conds.push('client = ?'); params.push(filters.client); }
+    const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const results: Plan[] = [];
+    const stmt = this.db.prepare(`SELECT * FROM plans ${where} ORDER BY created_at DESC LIMIT ${filters.limit || 200}`);
+    if (params.length > 0) stmt.bind(params);
+    while (stmt.step()) results.push(this.rowToPlan(stmt.getAsObject()));
+    stmt.free();
+    return results;
+  }
+
+  // ─── Phase CRUD ─────────────────────────────────────────
+
+  insertPhase(phase: Phase): Phase {
+    this.db.run(
+      `INSERT INTO phases (id, plan_id, name, description, order_index, status, created_at, started_at, completed_at, retry_count, max_retries, review_prompt, review_result, continue_on_task_failure)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [phase.id, phase.plan_id, phase.name, phase.description, phase.order_index, phase.status, phase.created_at, phase.started_at, phase.completed_at, phase.retry_count, phase.max_retries, phase.review_prompt, phase.review_result, phase.continue_on_task_failure ? 1 : 0]
+    );
+    this.save();
+    return phase;
+  }
+
+  updatePhase(id: string, updates: Partial<Phase>): Phase | null {
+    const existing = this.getPhaseById(id);
+    if (!existing) return null;
+
+    const fields: string[] = [];
+    const values: any[] = [];
+
+    const map: Record<string, (v: any) => any> = {
+      name: v => v, description: v => v, status: v => v,
+      started_at: v => v, completed_at: v => v,
+      retry_count: v => v, max_retries: v => v,
+      review_prompt: v => v, review_result: v => v,
+      continue_on_task_failure: v => v ? 1 : 0,
+    };
+
+    for (const [key, transform] of Object.entries(map)) {
+      if ((updates as any)[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        values.push(transform((updates as any)[key]));
+      }
+    }
+    if (fields.length === 0) return existing;
+
+    values.push(id);
+    this.db.run(`UPDATE phases SET ${fields.join(', ')} WHERE id = ?`, values);
+    this.save();
+    return this.getPhaseById(id);
+  }
+
+  getPhasesByPlan(planId: string): Phase[] {
+    const results: Phase[] = [];
+    const stmt = this.db.prepare('SELECT * FROM phases WHERE plan_id = ? ORDER BY order_index ASC');
+    stmt.bind([planId]);
+    while (stmt.step()) results.push(this.rowToPhase(stmt.getAsObject()));
+    stmt.free();
+    return results;
+  }
+
+  getPhaseById(id: string): Phase | null {
+    const stmt = this.db.prepare('SELECT * FROM phases WHERE id = ?');
+    stmt.bind([id]);
+    if (stmt.step()) { const row = stmt.getAsObject(); stmt.free(); return this.rowToPhase(row); }
+    stmt.free();
+    return null;
+  }
+
+  // ─── Task CRUD ──────────────────────────────────────────
+
+  insertTask(task: PlanTask): PlanTask {
+    this.db.run(
+      `INSERT INTO plan_tasks (id, phase_id, plan_id, job_id, name, prompt, order_index, depends_on_tasks, status, task_type, runtime, runtime_config, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [task.id, task.phase_id, task.plan_id, task.job_id, task.name, task.prompt, task.order_index, task.depends_on_tasks, task.status, task.task_type, task.runtime, JSON.stringify(task.runtime_config), task.created_at]
+    );
+    this.save();
+    return task;
+  }
+
+  updateTask(id: string, updates: Partial<PlanTask>): PlanTask | null {
+    const existing = this.getTaskById(id);
+    if (!existing) return null;
+
+    const fields: string[] = [];
+    const values: any[] = [];
+
+    const map: Record<string, (v: any) => any> = {
+      job_id: v => v, status: v => v, name: v => v, prompt: v => v,
+      depends_on_tasks: v => v, task_type: v => v, runtime: v => v,
+      runtime_config: v => JSON.stringify(v),
+    };
+
+    for (const [key, transform] of Object.entries(map)) {
+      if ((updates as any)[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        values.push(transform((updates as any)[key]));
+      }
+    }
+    if (fields.length === 0) return existing;
+
+    values.push(id);
+    this.db.run(`UPDATE plan_tasks SET ${fields.join(', ')} WHERE id = ?`, values);
+    this.save();
+    return this.getTaskById(id);
+  }
+
+  getTasksByPhase(phaseId: string): PlanTask[] {
+    const results: PlanTask[] = [];
+    const stmt = this.db.prepare('SELECT * FROM plan_tasks WHERE phase_id = ? ORDER BY order_index ASC');
+    stmt.bind([phaseId]);
+    while (stmt.step()) results.push(this.rowToTask(stmt.getAsObject()));
+    stmt.free();
+    return results;
+  }
+
+  getTasksByPlan(planId: string): PlanTask[] {
+    const results: PlanTask[] = [];
+    const stmt = this.db.prepare('SELECT * FROM plan_tasks WHERE plan_id = ? ORDER BY order_index ASC');
+    stmt.bind([planId]);
+    while (stmt.step()) results.push(this.rowToTask(stmt.getAsObject()));
+    stmt.free();
+    return results;
+  }
+
+  private getTaskById(id: string): PlanTask | null {
+    const stmt = this.db.prepare('SELECT * FROM plan_tasks WHERE id = ?');
+    stmt.bind([id]);
+    if (stmt.step()) { const row = stmt.getAsObject(); stmt.free(); return this.rowToTask(row); }
+    stmt.free();
+    return null;
+  }
+
+  // ─── Plan Log ────────────────────────────────────────────
+
+  logPlanEvent(event: ProgressEvent): void {
+    this.db.run(
+      'INSERT INTO plan_log (plan_id, phase_id, task_id, job_id, event, message, timestamp, metadata) VALUES (?,?,?,?,?,?,?,?)',
+      [event.plan_id, event.phase_id || '', event.task_id || '', event.job_id || '', event.event, event.message, event.timestamp, JSON.stringify(event.metadata || {})]
+    );
+    this.save();
+  }
+
+  getPlanLog(planId: string): ProgressEvent[] {
+    const results: ProgressEvent[] = [];
+    const stmt = this.db.prepare('SELECT * FROM plan_log WHERE plan_id = ? ORDER BY id ASC');
+    stmt.bind([planId]);
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      results.push({
+        plan_id: row.plan_id as string,
+        phase_id: (row.phase_id as string) || undefined,
+        task_id: (row.task_id as string) || undefined,
+        job_id: (row.job_id as string) || undefined,
+        event: row.event as string,
+        message: row.message as string,
+        timestamp: row.timestamp as string,
+        metadata: JSON.parse((row.metadata as string) || '{}'),
+      });
+    }
+    stmt.free();
+    return results;
+  }
+
+  // ─── Purge ──────────────────────────────────────────────
+
+  purgeJobs(filters: { before?: string; status?: string; olderThanDays?: number } = {}): number {
+    const conds: string[] = [];
+    const params: any[] = [];
+
+    if (filters.status) { conds.push('status = ?'); params.push(filters.status); }
+    if (filters.before) { conds.push('created_at < ?'); params.push(filters.before); }
+    if (filters.olderThanDays) {
+      const cutoff = new Date(Date.now() - filters.olderThanDays * 86400000).toISOString();
+      conds.push('created_at < ?'); params.push(cutoff);
+    }
+
+    if (conds.length === 0) return 0;
+
+    const where = `WHERE ${conds.join(' AND ')}`;
+
+    // Get count before delete
+    const countStmt = this.db.prepare(`SELECT COUNT(*) as c FROM jobs ${where}`);
+    if (params.length > 0) countStmt.bind(params);
+    countStmt.step();
+    const count = (countStmt.getAsObject().c as number) || 0;
+    countStmt.free();
+
+    if (count > 0) {
+      // Delete log entries first
+      this.db.run(`DELETE FROM job_log WHERE job_id IN (SELECT id FROM jobs ${where})`, params);
+      this.db.run(`DELETE FROM jobs ${where}`, params);
+      this.save();
+    }
+
+    return count;
+  }
+
+  // ─── Row Converters ─────────────────────────────────────
+
+  private rowToPlan(row: any): Plan {
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description || '',
+      status: row.status,
+      created_at: row.created_at,
+      approved_at: row.approved_at || null,
+      started_at: row.started_at || null,
+      completed_at: row.completed_at || null,
+      client: row.client || '',
+      project: row.project || '',
+      runtime: row.runtime,
+      runtime_config: JSON.parse(row.runtime_config || '{}'),
+      max_phase_retries: row.max_phase_retries,
+      continue_on_phase_failure: Boolean(row.continue_on_phase_failure),
+      total_cost_usd: row.total_cost_usd || 0,
+      total_tokens_in: row.total_tokens_in || 0,
+      total_tokens_out: row.total_tokens_out || 0,
+      spec_version: row.spec_version,
+    };
+  }
+
+  private rowToPhase(row: any): Phase {
+    return {
+      id: row.id,
+      plan_id: row.plan_id,
+      name: row.name,
+      description: row.description || '',
+      order_index: row.order_index,
+      status: row.status,
+      created_at: row.created_at,
+      started_at: row.started_at || null,
+      completed_at: row.completed_at || null,
+      retry_count: row.retry_count,
+      max_retries: row.max_retries,
+      review_prompt: row.review_prompt || '',
+      review_result: row.review_result || '',
+      continue_on_task_failure: Boolean(row.continue_on_task_failure),
+    };
+  }
+
+  private rowToTask(row: any): PlanTask {
+    return {
+      id: row.id,
+      phase_id: row.phase_id,
+      plan_id: row.plan_id,
+      job_id: row.job_id || '',
+      name: row.name,
+      prompt: row.prompt,
+      order_index: row.order_index,
+      depends_on_tasks: row.depends_on_tasks || '',
+      status: row.status,
+      task_type: row.task_type || 'execute',
+      runtime: row.runtime || '',
+      runtime_config: JSON.parse(row.runtime_config || '{}'),
+      created_at: row.created_at,
     };
   }
 

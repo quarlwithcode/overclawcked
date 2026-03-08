@@ -212,13 +212,14 @@ export class RuntimeExecutor {
    * and try a different approach.
    */
   buildDiagnosisPrompt(job: Job, lastError: string): string {
+    const truncatedError = lastError.substring(0, 2000);
     return `The following task failed. Analyze the error and try a completely different approach to accomplish the goal.
 
 ORIGINAL TASK:
 ${job.prompt}
 
-PREVIOUS ERROR:
-${lastError}
+LATEST ERROR:
+${truncatedError}
 
 INSTRUCTIONS:
 1. Analyze why the previous attempt failed

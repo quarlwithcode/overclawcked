@@ -11,14 +11,14 @@ import fs from 'fs';
 import { startServer } from '../server/api';
 import { startMCPServer } from '../server/mcp';
 import { OverClawck } from '../core/overclawck';
-import { DEFAULT_CONFIG, OverClawckConfig, DEFAULT_RUNTIME_CONFIGS } from '../core/types';
+import { DEFAULT_CONFIG, OverClawckConfig, DEFAULT_RUNTIME_CONFIGS, PlanInput } from '../core/types';
 
 const program = new Command();
 
 program
   .name('overclawck')
   .description('⚡🦀 OverClawck — Autonomous job queue for AI agents')
-  .version('0.1.1');
+  .version('0.2.0');
 
 // ─── Init ─────────────────────────────────────────────────
 
@@ -153,6 +153,239 @@ program
     engine.close();
   });
 
+// ─── Plan ────────────────────────────────────────────────
+
+program
+  .command('plan')
+  .description('Create a project plan with phases and tasks')
+  .argument('<name>', 'Plan name')
+  .option('--phases <names>', 'Comma-separated phase names')
+  .option('--from-file <path>', 'Load full PlanInput from JSON file')
+  .option('-r, --runtime <type>', 'Default runtime for tasks')
+  .option('--client <name>', 'Client name')
+  .option('--project <name>', 'Project name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    let input: PlanInput;
+
+    if (opts.fromFile) {
+      const filePath = path.resolve(opts.fromFile);
+      if (!fs.existsSync(filePath)) {
+        console.error(`  File not found: ${filePath}`);
+        engine.close();
+        return;
+      }
+      input = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      if (!input.name) input.name = name;
+    } else if (opts.phases) {
+      const phaseNames = opts.phases.split(',').map((s: string) => s.trim());
+      input = {
+        name,
+        phases: phaseNames.map((pn: string) => ({
+          name: pn,
+          tasks: [{ name: `${pn} task`, prompt: `Execute ${pn}` }],
+        })),
+        runtime: opts.runtime,
+        client: opts.client,
+        project: opts.project,
+      };
+    } else {
+      console.error('  Provide --phases or --from-file');
+      engine.close();
+      return;
+    }
+
+    const plan = engine.createPlan(input);
+    const result = engine.getPlan(plan.id)!;
+
+    console.log(`\n  ⚡ Plan created!`);
+    console.log(`  ├─ ID:       ${plan.id}`);
+    console.log(`  ├─ Name:     ${plan.name}`);
+    console.log(`  ├─ Status:   ${plan.status}`);
+    console.log(`  ├─ Phases:   ${result.phases.length}`);
+    console.log(`  ├─ Tasks:    ${result.tasks.length}`);
+    console.log(`  │`);
+    for (const phase of result.phases) {
+      const phaseTasks = result.tasks.filter(t => t.phase_id === phase.id);
+      console.log(`  ├─ Phase ${phase.order_index + 1}: ${phase.name} (${phaseTasks.length} tasks)`);
+    }
+    console.log(`  │`);
+    console.log(`  └─ Run: overclawck approve ${plan.id}\n`);
+    engine.close();
+  });
+
+// ─── Approve ─────────────────────────────────────────────
+
+program
+  .command('approve')
+  .description('Approve and start a draft plan')
+  .argument('<plan-id>', 'Plan ID')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (planId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    try {
+      const plan = await engine.approvePlan(planId);
+      const result = engine.getPlan(plan.id)!;
+
+      console.log(`\n  ⚡ Plan approved and running!`);
+      console.log(`  ├─ ID:       ${plan.id}`);
+      console.log(`  ├─ Name:     ${plan.name}`);
+      console.log(`  ├─ Status:   ${plan.status}`);
+      console.log(`  ├─ Phases:   ${result.phases.length}`);
+      console.log(`  ├─ Tasks:    ${result.tasks.length}`);
+      console.log(`  │`);
+      console.log(`  └─ Track: overclawck plan-status ${plan.id}\n`);
+
+      // Start engine to process jobs
+      engine.start();
+
+      // Poll until plan completes
+      const check = setInterval(() => {
+        const p = engine.getPlan(planId);
+        if (p && (p.plan.status === 'completed' || p.plan.status === 'failed' || p.plan.status === 'cancelled')) {
+          clearInterval(check);
+          console.log(`\n  ⚡ Plan ${p.plan.status}: ${p.plan.name}`);
+          engine.stop();
+          engine.close();
+        }
+      }, 5000);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+      engine.close();
+    }
+  });
+
+// ─── Plans ───────────────────────────────────────────────
+
+program
+  .command('plans')
+  .description('List plans')
+  .option('-s, --status <status>', 'Filter by status')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    const plans = engine.listPlans({ status: opts.status });
+
+    if (plans.length === 0) {
+      console.log('\n  No plans found.\n');
+    } else {
+      console.log(`\n  📋 Plans (${plans.length}):\n`);
+      for (const p of plans) {
+        const icon = p.status === 'completed' ? '✅' : p.status === 'failed' ? '❌' : p.status === 'running' ? '⚡' : p.status === 'draft' ? '📝' : '📋';
+        console.log(`  ${icon} ${p.name} [${p.id.substring(0, 8)}] — ${p.status}`);
+      }
+      console.log('');
+    }
+    engine.close();
+  });
+
+// ─── Plan Status ────────────────────────────────────────
+
+program
+  .command('plan-status')
+  .description('Show detailed plan progress')
+  .argument('<plan-id>', 'Plan ID')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (planId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    const result = engine.getPlan(planId);
+
+    if (!result) {
+      console.error(`  Plan not found: ${planId}`);
+      engine.close();
+      return;
+    }
+
+    const { plan, phases, tasks } = result;
+    const completedTasks = tasks.filter(t => t.status === 'completed').length;
+    const totalTasks = tasks.length;
+    const pct = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+
+    const duration = plan.started_at
+      ? ((plan.completed_at ? new Date(plan.completed_at).getTime() : Date.now()) - new Date(plan.started_at).getTime()) / 1000
+      : 0;
+
+    console.log(`\n  ⚡🦀 Plan: ${plan.name}`);
+    console.log(`  ├─ ID:         ${plan.id}`);
+    console.log(`  ├─ Status:     ${plan.status}`);
+    console.log(`  ├─ Progress:   ${completedTasks}/${totalTasks} tasks (${pct}%)`);
+    console.log(`  ├─ Duration:   ${duration > 0 ? `${(duration / 60).toFixed(1)}m` : 'N/A'}`);
+    console.log(`  ├─ Cost:       $${plan.total_cost_usd.toFixed(2)}`);
+    console.log(`  │`);
+
+    for (const phase of phases) {
+      const phaseTasks = tasks.filter(t => t.phase_id === phase.id);
+      const phaseIcon = phase.status === 'completed' ? '✅' : phase.status === 'failed' ? '❌' : phase.status === 'running' ? '⚡' : '⏳';
+      console.log(`  ├─ ${phaseIcon} Phase ${phase.order_index + 1}: ${phase.name} [${phase.status}]`);
+      for (const task of phaseTasks) {
+        const taskIcon = task.status === 'completed' ? '✅' : task.status === 'failed' ? '❌' : task.status === 'running' ? '⚡' : task.status === 'queued' ? '📋' : '⏳';
+        console.log(`  │  ${taskIcon} ${task.name} [${task.status}]${task.job_id ? ` job:${task.job_id.substring(0, 8)}` : ''}`);
+      }
+    }
+    console.log('');
+    engine.close();
+  });
+
+// ─── Log ─────────────────────────────────────────────────
+
+program
+  .command('log')
+  .description('Show full job output')
+  .argument('<job-id>', 'Job ID')
+  .option('--tail <lines>', 'Show last N lines')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (jobId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    const job = engine.get(jobId);
+
+    if (!job) {
+      console.error(`  Job not found: ${jobId}`);
+      engine.close();
+      return;
+    }
+
+    const output = job.output || job.result || '(no output)';
+    if (opts.tail) {
+      const lines = output.split('\n');
+      const n = parseInt(opts.tail);
+      console.log(lines.slice(-n).join('\n'));
+    } else {
+      console.log(output);
+    }
+    engine.close();
+  });
+
+// ─── Purge ───────────────────────────────────────────────
+
+program
+  .command('purge')
+  .description('Clean up old jobs')
+  .option('-s, --status <status>', 'Filter by status (e.g., completed)')
+  .option('--older-than <days>', 'Delete jobs older than N days')
+  .option('--before <date>', 'Delete jobs created before this date (ISO 8601)')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    const count = engine.purge({
+      status: opts.status,
+      olderThanDays: opts.olderThan ? parseInt(opts.olderThan) : undefined,
+      before: opts.before,
+    });
+
+    console.log(`\n  ⚡ Purged ${count} jobs.\n`);
+    engine.close();
+  });
+
 // ─── Status ───────────────────────────────────────────────
 
 program
@@ -164,6 +397,7 @@ program
     const engine = await new OverClawck(config).ready();
     const stats = engine.stats();
     const running = engine.running();
+    const plans = engine.listPlans({ status: 'running' });
 
     console.log(`\n  ⚡🦀 OverClawck Status`);
     console.log(`  ├─ Total jobs:   ${stats.total_jobs}`);
@@ -172,7 +406,10 @@ program
     console.log(`  ├─ Completed:    ${stats.completed}`);
     console.log(`  ├─ Failed:       ${stats.failed}`);
     console.log(`  ├─ Cost today:   $${stats.cost_today.toFixed(2)}`);
-    console.log(`  └─ Total cost:   $${stats.total_cost_usd.toFixed(2)}`);
+    console.log(`  ├─ Total cost:   $${stats.total_cost_usd.toFixed(2)}`);
+    if (plans.length > 0) {
+      console.log(`  ├─ Active plans: ${plans.length}`);
+    }
 
     if (running.length > 0) {
       console.log(`\n  ⏱️ Running:`);

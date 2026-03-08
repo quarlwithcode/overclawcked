@@ -41,7 +41,7 @@ describe('REST API', () => {
       const res = await request(app).get('/api/health');
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('ok');
-      expect(res.body.version).toBe('0.1.1');
+      expect(res.body.version).toBe('0.2.0');
       expect(res.body).toHaveProperty('engine_running');
     });
   });
@@ -223,6 +223,128 @@ describe('REST API', () => {
       expect(res.status).toBe(200);
       expect(res.headers['content-disposition']).toContain('overclawck-export.json');
       expect(res.headers['content-type']).toContain('application/json');
+    });
+  });
+
+  // ─── Job Output ─────────────────────────────────────────
+
+  describe('GET /api/jobs/:id/output', () => {
+    it('returns job output', async () => {
+      const queueRes = await request(app)
+        .post('/api/queue')
+        .send(createTestJob());
+      const res = await request(app).get(`/api/jobs/${queueRes.body.id}/output`);
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('output');
+    });
+
+    it('returns 404 for missing job', async () => {
+      const res = await request(app).get('/api/jobs/nonexistent/output');
+      expect(res.status).toBe(404);
+    });
+  });
+
+  // ─── Purge ──────────────────────────────────────────────
+
+  describe('DELETE /api/jobs/purge', () => {
+    it('purges jobs by status', async () => {
+      // Queue and complete a job
+      const queueRes = await request(app)
+        .post('/api/queue')
+        .send(createTestJob());
+      await request(app)
+        .post('/api/complete')
+        .send({ id: queueRes.body.id, result: 'done' });
+
+      const res = await request(app).delete('/api/jobs/purge?status=completed');
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('purged');
+    });
+  });
+
+  // ─── Plan Endpoints ─────────────────────────────────────
+
+  describe('Plan endpoints', () => {
+    it('POST /api/plans creates a plan', async () => {
+      const res = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Test Plan',
+          phases: [{ name: 'Phase 1', tasks: [{ name: 'Task 1', prompt: 'echo test' }] }],
+        });
+      expect(res.status).toBe(201);
+      expect(res.body.name).toBe('Test Plan');
+      expect(res.body.status).toBe('draft');
+    });
+
+    it('GET /api/plans lists plans', async () => {
+      const res = await request(app).get('/api/plans');
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body)).toBe(true);
+    });
+
+    it('GET /api/plans/:id returns plan with phases and tasks', async () => {
+      const createRes = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Detail Plan',
+          phases: [{ name: 'P1', tasks: [{ name: 'T1', prompt: 'x' }] }],
+        });
+
+      const res = await request(app).get(`/api/plans/${createRes.body.id}`);
+      expect(res.status).toBe(200);
+      expect(res.body.plan.name).toBe('Detail Plan');
+      expect(res.body.phases.length).toBe(1);
+      expect(res.body.tasks.length).toBe(1);
+    });
+
+    it('GET /api/plans/:id returns 404 for missing', async () => {
+      const res = await request(app).get('/api/plans/nonexistent');
+      expect(res.status).toBe(404);
+    });
+
+    it('POST /api/plans/:id/approve approves a plan', async () => {
+      const createRes = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Approve Plan',
+          phases: [{ name: 'P1', tasks: [{ name: 'T1', prompt: 'echo hi' }] }],
+        });
+
+      const res = await request(app).post(`/api/plans/${createRes.body.id}/approve`);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('running');
+    });
+
+    it('POST /api/plans/:id/cancel cancels a plan', async () => {
+      const createRes = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Cancel Plan',
+          phases: [{ name: 'P1', tasks: [{ name: 'T1', prompt: 'echo hi' }] }],
+        });
+
+      const res = await request(app).post(`/api/plans/${createRes.body.id}/cancel`);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('cancelled');
+    });
+
+    it('POST /api/plans/:id/cancel returns 404 for missing', async () => {
+      const res = await request(app).post('/api/plans/nonexistent/cancel');
+      expect(res.status).toBe(404);
+    });
+
+    it('GET /api/plans/:id/log returns plan log', async () => {
+      const createRes = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Log Plan',
+          phases: [{ name: 'P1', tasks: [{ name: 'T1', prompt: 'echo hi' }] }],
+        });
+
+      const res = await request(app).get(`/api/plans/${createRes.body.id}/log`);
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body)).toBe(true);
     });
   });
 });

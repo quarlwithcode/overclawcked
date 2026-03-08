@@ -98,6 +98,9 @@ export interface Job {
 
   /** Spec version */
   spec_version: string;
+
+  /** Full captured output (for `log` command) */
+  output: string;
 }
 
 // ─── Job Input Types ─────────────────────────────────────
@@ -243,9 +246,109 @@ export interface JobHistoryRow {
   avg_duration_minutes: number;
 }
 
+// ─── Plan Types ──────────────────────────────────────────
+
+export type PlanStatus = 'draft' | 'approved' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type PhaseStatus = 'pending' | 'running' | 'reviewing' | 'replanning' | 'completed' | 'failed' | 'skipped';
+
+export interface Plan {
+  id: string;
+  name: string;
+  description: string;
+  status: PlanStatus;
+  created_at: string;
+  approved_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  client: string;
+  project: string;
+  runtime: RuntimeType;
+  runtime_config: Record<string, any>;
+  max_phase_retries: number;
+  continue_on_phase_failure: boolean;
+  total_cost_usd: number;
+  total_tokens_in: number;
+  total_tokens_out: number;
+  spec_version: string;
+}
+
+export interface Phase {
+  id: string;
+  plan_id: string;
+  name: string;
+  description: string;
+  order_index: number;
+  status: PhaseStatus;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  retry_count: number;
+  max_retries: number;
+  review_prompt: string;
+  review_result: string;
+  continue_on_task_failure: boolean;
+}
+
+export interface PlanTask {
+  id: string;
+  phase_id: string;
+  plan_id: string;
+  job_id: string;
+  name: string;
+  prompt: string;
+  order_index: number;
+  depends_on_tasks: string;
+  status: 'pending' | 'queued' | 'running' | 'completed' | 'failed' | 'skipped';
+  task_type: 'research' | 'execute' | 'review' | 'custom';
+  runtime: RuntimeType | '';
+  runtime_config: Record<string, any>;
+  created_at: string;
+}
+
+export interface PlanInput {
+  name: string;
+  description?: string;
+  phases: PhaseInput[];
+  client?: string;
+  project?: string;
+  runtime?: RuntimeType;
+  runtime_config?: Record<string, any>;
+  max_phase_retries?: number;
+  continue_on_phase_failure?: boolean;
+}
+
+export interface PhaseInput {
+  name: string;
+  description?: string;
+  tasks: TaskInput[];
+  review_prompt?: string;
+  continue_on_task_failure?: boolean;
+}
+
+export interface TaskInput {
+  name: string;
+  prompt: string;
+  depends_on_index?: number[];
+  task_type?: 'research' | 'execute' | 'review' | 'custom';
+  runtime?: RuntimeType;
+  runtime_config?: Record<string, any>;
+  priority?: JobPriority;
+}
+
+export interface ProgressEvent {
+  plan_id: string;
+  phase_id?: string;
+  task_id?: string;
+  job_id?: string;
+  event: string;
+  message: string;
+  timestamp: string;
+  metadata?: Record<string, any>;
+}
+
 // ─── Defaults ────────────────────────────────────────────
 
-export const SPEC_VERSION = '0.1.0';
+export const SPEC_VERSION = '0.2.0';
 
 export const DEFAULT_RUNTIME_CONFIGS: Partial<Record<RuntimeType, RuntimeConfig>> = {
   'openclaw': {

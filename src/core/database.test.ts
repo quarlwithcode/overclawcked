@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { OverClawckDB } from './database';
-import { Job, SPEC_VERSION } from './types';
+import { Job, Plan, Phase, PlanTask, ProgressEvent, SPEC_VERSION } from './types';
 import { createTestConfig, createTestJob, cleanupDir } from '../test-helpers';
 import { v4 as uuid } from 'uuid';
 
@@ -35,6 +35,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     tokens_out: 0,
     cron: null,
     spec_version: SPEC_VERSION,
+    output: '',
     ...overrides,
   };
 }
@@ -469,6 +470,269 @@ describe('OverClawckDB', () => {
 
       const clients = db.getDistinct('client');
       expect(clients).toEqual(['acme', 'beta']);
+    });
+  });
+
+  // ─── Job output field ──────────────────────────────────
+
+  describe('job output field', () => {
+    it('round-trips output field', () => {
+      const job = makeJob({ output: 'full output content here' });
+      db.insert(job);
+      const found = db.getById(job.id)!;
+      expect(found.output).toBe('full output content here');
+    });
+
+    it('updates output via update()', () => {
+      const job = makeJob();
+      db.insert(job);
+      db.update(job.id, { output: 'updated output' } as any);
+      const found = db.getById(job.id)!;
+      expect(found.output).toBe('updated output');
+    });
+  });
+
+  // ─── Plan CRUD ────────────────────────────────────────
+
+  describe('Plan CRUD', () => {
+    function makePlan(overrides: Partial<Plan> = {}): Plan {
+      return {
+        id: uuid(),
+        name: 'test-plan',
+        description: 'A test plan',
+        status: 'draft',
+        created_at: new Date().toISOString(),
+        approved_at: null,
+        started_at: null,
+        completed_at: null,
+        client: 'test-client',
+        project: 'test-project',
+        runtime: 'shell',
+        runtime_config: {},
+        max_phase_retries: 2,
+        continue_on_phase_failure: false,
+        total_cost_usd: 0,
+        total_tokens_in: 0,
+        total_tokens_out: 0,
+        spec_version: SPEC_VERSION,
+        ...overrides,
+      };
+    }
+
+    it('insert and get plan', () => {
+      const plan = makePlan();
+      db.insertPlan(plan);
+      const found = db.getPlanById(plan.id);
+      expect(found).not.toBeNull();
+      expect(found!.name).toBe('test-plan');
+      expect(found!.status).toBe('draft');
+      expect(found!.runtime).toBe('shell');
+    });
+
+    it('update plan', () => {
+      const plan = makePlan();
+      db.insertPlan(plan);
+      const updated = db.updatePlan(plan.id, { status: 'running', started_at: '2025-01-01T00:00:00Z' });
+      expect(updated!.status).toBe('running');
+      expect(updated!.started_at).toBe('2025-01-01T00:00:00Z');
+    });
+
+    it('updatePlan returns null for missing', () => {
+      expect(db.updatePlan('nonexistent', { status: 'running' })).toBeNull();
+    });
+
+    it('queryPlans with filters', () => {
+      db.insertPlan(makePlan({ status: 'draft', client: 'acme' }));
+      db.insertPlan(makePlan({ status: 'running', client: 'beta' }));
+      db.insertPlan(makePlan({ status: 'draft', client: 'beta' }));
+
+      expect(db.queryPlans({ status: 'draft' }).length).toBe(2);
+      expect(db.queryPlans({ client: 'beta' }).length).toBe(2);
+      expect(db.queryPlans({ status: 'draft', client: 'beta' }).length).toBe(1);
+    });
+
+    it('round-trips runtime_config and continue_on_phase_failure', () => {
+      const plan = makePlan({ runtime_config: { timeout: 120 }, continue_on_phase_failure: true });
+      db.insertPlan(plan);
+      const found = db.getPlanById(plan.id)!;
+      expect(found.runtime_config).toEqual({ timeout: 120 });
+      expect(found.continue_on_phase_failure).toBe(true);
+    });
+  });
+
+  // ─── Phase CRUD ───────────────────────────────────────
+
+  describe('Phase CRUD', () => {
+    function makePhase(overrides: Partial<Phase> = {}): Phase {
+      return {
+        id: uuid(),
+        plan_id: 'plan-1',
+        name: 'test-phase',
+        description: '',
+        order_index: 0,
+        status: 'pending',
+        created_at: new Date().toISOString(),
+        started_at: null,
+        completed_at: null,
+        retry_count: 0,
+        max_retries: 2,
+        review_prompt: '',
+        review_result: '',
+        continue_on_task_failure: false,
+        ...overrides,
+      };
+    }
+
+    it('insert and get phase', () => {
+      const phase = makePhase();
+      db.insertPhase(phase);
+      const found = db.getPhaseById(phase.id);
+      expect(found).not.toBeNull();
+      expect(found!.name).toBe('test-phase');
+    });
+
+    it('update phase', () => {
+      const phase = makePhase();
+      db.insertPhase(phase);
+      const updated = db.updatePhase(phase.id, { status: 'running' });
+      expect(updated!.status).toBe('running');
+    });
+
+    it('getPhasesByPlan orders by order_index', () => {
+      db.insertPhase(makePhase({ plan_id: 'p1', order_index: 2, name: 'second' }));
+      db.insertPhase(makePhase({ plan_id: 'p1', order_index: 0, name: 'first' }));
+      db.insertPhase(makePhase({ plan_id: 'p1', order_index: 1, name: 'middle' }));
+
+      const phases = db.getPhasesByPlan('p1');
+      expect(phases.map(p => p.name)).toEqual(['first', 'middle', 'second']);
+    });
+  });
+
+  // ─── Task CRUD ────────────────────────────────────────
+
+  describe('Task CRUD', () => {
+    function makeTask(overrides: Partial<PlanTask> = {}): PlanTask {
+      return {
+        id: uuid(),
+        phase_id: 'phase-1',
+        plan_id: 'plan-1',
+        job_id: '',
+        name: 'test-task',
+        prompt: 'echo test',
+        order_index: 0,
+        depends_on_tasks: '',
+        status: 'pending',
+        task_type: 'execute',
+        runtime: '',
+        runtime_config: {},
+        created_at: new Date().toISOString(),
+        ...overrides,
+      };
+    }
+
+    it('insert and get task', () => {
+      const task = makeTask();
+      db.insertTask(task);
+      const tasks = db.getTasksByPhase('phase-1');
+      expect(tasks.length).toBe(1);
+      expect(tasks[0].name).toBe('test-task');
+    });
+
+    it('update task', () => {
+      const task = makeTask();
+      db.insertTask(task);
+      const updated = db.updateTask(task.id, { status: 'running', job_id: 'job-123' });
+      expect(updated!.status).toBe('running');
+      expect(updated!.job_id).toBe('job-123');
+    });
+
+    it('getTasksByPlan returns all tasks for a plan', () => {
+      db.insertTask(makeTask({ plan_id: 'p1', phase_id: 'ph1' }));
+      db.insertTask(makeTask({ plan_id: 'p1', phase_id: 'ph2' }));
+      db.insertTask(makeTask({ plan_id: 'p2', phase_id: 'ph3' }));
+
+      expect(db.getTasksByPlan('p1').length).toBe(2);
+      expect(db.getTasksByPlan('p2').length).toBe(1);
+    });
+
+    it('round-trips runtime_config', () => {
+      const task = makeTask({ runtime_config: { timeout: 60 } });
+      db.insertTask(task);
+      const found = db.getTasksByPhase(task.phase_id)[0];
+      expect(found.runtime_config).toEqual({ timeout: 60 });
+    });
+  });
+
+  // ─── Plan Log ─────────────────────────────────────────
+
+  describe('Plan Log', () => {
+    it('logs and retrieves plan events', () => {
+      const event: ProgressEvent = {
+        plan_id: 'plan-1',
+        phase_id: 'phase-1',
+        event: 'phase_started',
+        message: 'Phase 1 started',
+        timestamp: new Date().toISOString(),
+        metadata: { foo: 'bar' },
+      };
+      db.logPlanEvent(event);
+
+      const log = db.getPlanLog('plan-1');
+      expect(log.length).toBe(1);
+      expect(log[0].event).toBe('phase_started');
+      expect(log[0].message).toBe('Phase 1 started');
+      expect(log[0].metadata).toEqual({ foo: 'bar' });
+    });
+  });
+
+  // ─── Purge ────────────────────────────────────────────
+
+  describe('purgeJobs', () => {
+    it('purges by status', () => {
+      db.insert(makeJob({ status: 'completed' }));
+      db.insert(makeJob({ status: 'completed' }));
+      db.insert(makeJob({ status: 'queued' }));
+
+      const count = db.purgeJobs({ status: 'completed' });
+      expect(count).toBe(2);
+      expect(db.query().length).toBe(1);
+    });
+
+    it('purges by before date', () => {
+      db.insert(makeJob({ created_at: '2024-01-01T00:00:00Z' }));
+      db.insert(makeJob({ created_at: '2025-06-01T00:00:00Z' }));
+
+      const count = db.purgeJobs({ before: '2025-01-01T00:00:00Z' });
+      expect(count).toBe(1);
+    });
+
+    it('returns 0 with no filters', () => {
+      db.insert(makeJob());
+      expect(db.purgeJobs()).toBe(0);
+    });
+  });
+
+  // ─── getNextReady parallelism ─────────────────────────
+
+  describe('getNextReady parallelism', () => {
+    it('returns multiple independent ready jobs', () => {
+      // Create two independent queued jobs
+      db.insert(makeJob({ name: 'job-a' }));
+      db.insert(makeJob({ name: 'job-b' }));
+
+      const ready = db.getNextReady(2);
+      expect(ready.length).toBe(2);
+    });
+
+    it('returns independent jobs even when some have unmet deps', () => {
+      const dep = makeJob({ status: 'running', name: 'dep' });
+      db.insert(dep);
+      db.insert(makeJob({ depends_on: dep.id, name: 'dependent' }));
+      db.insert(makeJob({ name: 'independent' }));
+
+      const ready = db.getNextReady(2);
+      expect(ready.length).toBe(1);
+      expect(ready[0].name).toBe('independent');
     });
   });
 

@@ -44,6 +44,7 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     tokens_out: 0,
     cron: null,
     spec_version: SPEC_VERSION,
+    output: '',
     ...overrides,
   };
 }
@@ -319,6 +320,28 @@ describe('RuntimeExecutor', () => {
       expect(prompt).toContain('original task');
       expect(prompt).toContain('it broke');
       expect(prompt).toContain('different approach');
+    });
+
+    it('truncates error to 2000 chars', () => {
+      const job = makeJob({ prompt: 'original task' });
+      const longError = 'x'.repeat(5000);
+      const prompt = executor.buildDiagnosisPrompt(job, longError);
+
+      // The prompt should contain at most 2000 'x' chars from the error
+      const errorSection = prompt.split('LATEST ERROR:\n')[1].split('\n\nINSTRUCTIONS')[0];
+      expect(errorSection.length).toBe(2000);
+    });
+
+    it('always uses the original prompt, not a compounded one', () => {
+      const job = makeJob({ prompt: 'do the thing' });
+      // Simulate what would happen if diagnosis prompt was fed back
+      const diagPrompt = executor.buildDiagnosisPrompt(job, 'error 1');
+      const diagJob = makeJob({ prompt: diagPrompt });
+
+      // When building from the original job (not diagJob), prompt should be simple
+      const secondDiag = executor.buildDiagnosisPrompt(job, 'error 2');
+      expect(secondDiag).toContain('do the thing');
+      expect(secondDiag).not.toContain('error 1');
     });
   });
 });

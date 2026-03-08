@@ -7,14 +7,19 @@ import { v4 as uuid } from 'uuid';
 import {
   Job, OverClawckConfig, QueueJobInput, CompleteJobInput,
   JobStatus, DEFAULT_CONFIG, SPEC_VERSION,
+  PlanInput, Plan, Phase, PlanTask, ProgressEvent,
 } from './types';
 import { OverClawckDB } from './database';
 import { RuntimeExecutor, ExecutionResult } from './executor';
+import { PlanEngine } from './planner';
+import { ProgressStreamer } from './progress';
 
 export class OverClawck {
   private _db: OverClawckDB;
   private config: OverClawckConfig;
   private executor: RuntimeExecutor;
+  private _progress: ProgressStreamer;
+  private _planner: PlanEngine | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private activeJobs: Set<string> = new Set();
   private _running = false;
@@ -23,6 +28,7 @@ export class OverClawck {
     this.config = { ...DEFAULT_CONFIG, ...config };
     this._db = new OverClawckDB(this.config);
     this.executor = new RuntimeExecutor(this.config);
+    this._progress = new ProgressStreamer(this.config.channel_notify_url, this._db);
   }
 
   async ready(): Promise<this> {
@@ -32,6 +38,23 @@ export class OverClawck {
 
   get database(): OverClawckDB { return this._db; }
   get isRunning(): boolean { return this._running; }
+
+  get planner(): PlanEngine {
+    if (!this._planner) {
+      this._planner = new PlanEngine(this, this._db, this._progress, this.config);
+    }
+    return this._planner;
+  }
+
+  // ─── Plan Delegation ──────────────────────────────────
+
+  createPlan(input: PlanInput): Plan { return this.planner.createPlan(input); }
+  approvePlan(id: string): Promise<Plan> { return this.planner.approvePlan(id); }
+  getPlan(id: string): { plan: Plan; phases: Phase[]; tasks: PlanTask[] } | null { return this.planner.getPlan(id); }
+  listPlans(filters?: { status?: string; project?: string; client?: string; limit?: number }): Plan[] { return this.planner.listPlans(filters); }
+  cancelPlan(id: string): Plan | null { return this.planner.cancelPlan(id); }
+  getPlanLog(id: string): ProgressEvent[] { return this.planner.getPlanLog(id); }
+  purge(filters: { before?: string; status?: string; olderThanDays?: number } = {}): number { return this._db.purgeJobs(filters); }
 
   // ─── Queue a Job ───────────────────────────────────────
 
@@ -70,6 +93,7 @@ export class OverClawck {
       tokens_out: 0,
       cron: input.cron || null,
       spec_version: SPEC_VERSION,
+      output: '',
     };
 
     // Validate dependencies
@@ -221,6 +245,7 @@ export class OverClawck {
     this._db.update(job.id, { status: 'running', started_at: new Date().toISOString() });
     this._db.logEvent(job.id, 'started', `Runtime: ${job.runtime}`);
     this.log(`▶ Starting: ${job.name} [${job.id.substring(0, 8)}] via ${job.runtime}`);
+    this._progress.jobStarted(job.id, job.name, job.runtime).catch(() => {});
 
     // Start Clawck timer if enabled
     let clawckEntryId = '';
@@ -240,10 +265,12 @@ export class OverClawck {
       this._db.update(job.id, {
         status: 'completed',
         completed_at: new Date().toISOString(),
-        result: result.output,
+        result: result.output.substring(0, 10000),
+        output: result.output,
       });
       this._db.logEvent(job.id, 'completed', `Duration: ${result.duration_ms}ms`);
       this.log(`✓ Completed: ${job.name} [${job.id.substring(0, 8)}] (${(result.duration_ms / 1000).toFixed(1)}s)`);
+      this._progress.jobCompleted(job.id, job.name).catch(() => {});
 
       // Stop Clawck timer
       if (this.config.clawck.enabled && clawckEntryId) {
@@ -319,8 +346,9 @@ export class OverClawck {
       this._db.logEvent(job.id, 'diagnosing', `Diagnosis ${newCount}/${job.max_diagnose_retries}: ${result.error.substring(0, 200)}`);
       this.log(`🔍 Diagnosing ${newCount}/${job.max_diagnose_retries}: ${job.name} [${job.id.substring(0, 8)}]`);
 
-      // Build a diagnosis prompt
-      const diagPrompt = this.executor.buildDiagnosisPrompt(job, result.error || result.output);
+      // Build a diagnosis prompt — always use original prompt from DB to prevent snowball
+      const originalJob = this._db.getById(job.id)!;
+      const diagPrompt = this.executor.buildDiagnosisPrompt(originalJob, result.error || result.output);
       const diagJob: Job = { ...job, prompt: diagPrompt };
 
       await this.sleep(this.getRetryBaseDelay(job) * Math.pow(2, newCount - 1));
@@ -358,6 +386,7 @@ export class OverClawck {
     });
     this._db.logEvent(job.id, 'failed', `Exhausted ${job.max_retries} retries + ${job.max_diagnose_retries} diagnoses`);
     this.log(`✗ Failed: ${job.name} [${job.id.substring(0, 8)}] — all retries exhausted`);
+    this._progress.jobFailed(job.id, job.name, result.error || 'All retries exhausted').catch(() => {});
 
     if (this.config.clawck.enabled && clawckEntryId) {
       await this.clawckStop(clawckEntryId, 'failed', result.error);

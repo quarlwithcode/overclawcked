@@ -125,6 +125,96 @@ const TOOLS = [
       required: ['action'],
     },
   },
+  {
+    name: 'overclawck_create_plan',
+    description: 'Create a project plan with phases and tasks. Phases run sequentially; tasks within a phase run in parallel. Returns a draft plan that must be approved to start execution.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Plan name' },
+        description: { type: 'string', description: 'Plan description' },
+        phases: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              description: { type: 'string' },
+              tasks: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    prompt: { type: 'string' },
+                    depends_on_index: { type: 'array', items: { type: 'number' }, description: 'Indices of tasks in this phase that must complete first' },
+                    task_type: { type: 'string', enum: ['research', 'execute', 'review', 'custom'] },
+                    runtime: { type: 'string', enum: RUNTIME_TYPES },
+                  },
+                  required: ['name', 'prompt'],
+                },
+              },
+              review_prompt: { type: 'string', description: 'If set, enables fractal review after phase completion' },
+              continue_on_task_failure: { type: 'boolean' },
+            },
+            required: ['name', 'tasks'],
+          },
+        },
+        client: { type: 'string' },
+        project: { type: 'string' },
+        runtime: { type: 'string', enum: RUNTIME_TYPES },
+        max_phase_retries: { type: 'number' },
+        continue_on_phase_failure: { type: 'boolean' },
+      },
+      required: ['name', 'phases'],
+    },
+  },
+  {
+    name: 'overclawck_approve_plan',
+    description: 'Approve a draft plan and begin autonomous execution. Phases execute sequentially, tasks within phases execute in parallel.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Plan ID' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_plan_status',
+    description: 'Get detailed plan status with phase/task breakdown, progress percentage, cost, and duration.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Plan ID' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_list_plans',
+    description: 'List all plans with optional filters.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', description: 'Filter by status (draft, approved, running, completed, failed, cancelled)' },
+        project: { type: 'string' },
+        client: { type: 'string' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'overclawck_cancel_plan',
+    description: 'Cancel a running or draft plan. Skips all pending tasks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Plan ID' },
+      },
+      required: ['id'],
+    },
+  },
 ];
 
 export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Promise<void> {
@@ -139,7 +229,7 @@ export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Pr
     process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`);
   }
 
-  function handleMessage(msg: any): void {
+  async function handleMessage(msg: any): Promise<void> {
     const { id, method, params } = msg;
 
     switch (method) {
@@ -149,7 +239,7 @@ export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Pr
           result: {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'overclawck', version: '0.1.0' },
+            serverInfo: { name: 'overclawck', version: '0.2.0' },
           },
         });
         break;
@@ -254,6 +344,65 @@ export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Pr
                 engine.stop();
                 result = '⏹ OverClawck engine stopped. No new jobs will be processed.';
               }
+              break;
+            }
+
+            case 'overclawck_create_plan': {
+              const plan = engine.createPlan(args);
+              const detail = engine.getPlan(plan.id)!;
+              result = `⚡ Plan created!\n\nID: ${plan.id}\nName: ${plan.name}\nStatus: ${plan.status}\nPhases: ${detail.phases.length}\nTasks: ${detail.tasks.length}\n\n${detail.phases.map((p, i) => {
+                const tasks = detail.tasks.filter(t => t.phase_id === p.id);
+                return `Phase ${i + 1}: ${p.name} (${tasks.length} tasks)`;
+              }).join('\n')}\n\nNext: approve plan with overclawck_approve_plan`;
+              break;
+            }
+
+            case 'overclawck_approve_plan': {
+              const plan = await engine.approvePlan(args.id);
+              result = `⚡ Plan approved and running!\n\nID: ${plan.id}\nName: ${plan.name}\nStatus: ${plan.status}\n\nExecution has begun. Track with overclawck_plan_status.`;
+              break;
+            }
+
+            case 'overclawck_plan_status': {
+              const detail = engine.getPlan(args.id);
+              if (!detail) { result = `❌ Plan not found: ${args.id}`; break; }
+              const { plan, phases, tasks } = detail;
+              const completed = tasks.filter(t => t.status === 'completed').length;
+              const pct = tasks.length > 0 ? Math.round((completed / tasks.length) * 100) : 0;
+              const duration = plan.started_at
+                ? ((plan.completed_at ? new Date(plan.completed_at).getTime() : Date.now()) - new Date(plan.started_at).getTime()) / 1000
+                : 0;
+
+              result = `⚡🦀 Plan: ${plan.name}\n` +
+                `Status: ${plan.status}\n` +
+                `Progress: ${completed}/${tasks.length} tasks (${pct}%)\n` +
+                `Duration: ${duration > 0 ? `${(duration / 60).toFixed(1)}m` : 'N/A'}\n` +
+                `Cost: $${plan.total_cost_usd.toFixed(2)}\n\n` +
+                phases.map(p => {
+                  const pTasks = tasks.filter(t => t.phase_id === p.id);
+                  const icon = p.status === 'completed' ? '✅' : p.status === 'failed' ? '❌' : p.status === 'running' ? '⏱️' : '⏳';
+                  return `${icon} Phase ${p.order_index + 1}: ${p.name} [${p.status}]\n` +
+                    pTasks.map(t => {
+                      const tIcon = t.status === 'completed' ? '✅' : t.status === 'failed' ? '❌' : t.status === 'running' ? '⏱️' : '⏳';
+                      return `  ${tIcon} ${t.name} [${t.status}]`;
+                    }).join('\n');
+                }).join('\n\n');
+              break;
+            }
+
+            case 'overclawck_list_plans': {
+              const plans = engine.listPlans(args);
+              if (plans.length === 0) { result = 'No plans found matching filters.'; break; }
+              result = `📋 Plans (${plans.length}):\n\n${plans.map(p => {
+                const icon = p.status === 'completed' ? '✅' : p.status === 'failed' ? '❌' : p.status === 'running' ? '⏱️' : p.status === 'draft' ? '📝' : '📋';
+                return `${icon} ${p.name} [${p.id.substring(0, 8)}] — ${p.status}`;
+              }).join('\n')}`;
+              break;
+            }
+
+            case 'overclawck_cancel_plan': {
+              const plan = engine.cancelPlan(args.id);
+              result = plan ? `🚫 Cancelled: ${plan.name}` : `❌ Plan not found: ${args.id}`;
               break;
             }
 
