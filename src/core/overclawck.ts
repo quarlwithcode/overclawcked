@@ -36,13 +36,17 @@ export class OverClawck {
   // ─── Queue a Job ───────────────────────────────────────
 
   queue(input: QueueJobInput): Job {
+    // Merge cwd into runtime_config if provided
+    const runtimeConfig = { ...(input.runtime_config || {}) };
+    if (input.cwd) runtimeConfig.cwd = input.cwd;
+
     const job: Job = {
       id: uuid(),
       name: input.name,
       prompt: input.prompt,
       priority: input.priority || 'medium',
       runtime: input.runtime || this.config.default_runtime,
-      runtime_config: input.runtime_config || {},
+      runtime_config: runtimeConfig,
       created_at: new Date().toISOString(),
       scheduled_at: input.scheduled_at || null,
       started_at: null,
@@ -67,6 +71,18 @@ export class OverClawck {
       cron: input.cron || null,
       spec_version: SPEC_VERSION,
     };
+
+    // Validate dependencies
+    if (input.depends_on && input.depends_on.length > 0) {
+      for (const depId of input.depends_on) {
+        const dep = this._db.getById(depId);
+        if (!dep) {
+          this.log(`⚠ Warning: dependency ${depId} does not exist for job "${input.name}"`);
+        } else if (dep.status === 'failed' || dep.status === 'cancelled') {
+          this.log(`⚠ Warning: dependency ${depId} is already ${dep.status} for job "${input.name}"`);
+        }
+      }
+    }
 
     return this._db.insert(job);
   }
@@ -161,6 +177,12 @@ export class OverClawck {
       }
     }
 
+    // Auto-fail jobs with unresolvable dependencies
+    const stuckJobs = this._db.failStuckJobs();
+    for (const sj of stuckJobs) {
+      this.log(`✗ Auto-failed: ${sj.name} [${sj.id.substring(0, 8)}] — ${sj.error}`);
+    }
+
     // Calculate available slots
     const slots = this.config.max_concurrent - this.activeJobs.size;
     if (slots <= 0) return;
@@ -183,6 +205,18 @@ export class OverClawck {
   // ─── Job Dispatch ──────────────────────────────────────
 
   private async dispatch(job: Job): Promise<void> {
+    // Merge workspace as cwd if job doesn't have its own
+    if (this.config.workspace && !job.runtime_config.cwd) {
+      job = { ...job, runtime_config: { ...job.runtime_config, cwd: this.config.workspace } };
+      this._db.update(job.id, { runtime_config: job.runtime_config });
+    }
+
+    // Pass session_id into runtime config for OpenClaw
+    if (this.config.session_id && !job.runtime_config.session_id) {
+      job = { ...job, runtime_config: { ...job.runtime_config, session_id: this.config.session_id } };
+      this._db.update(job.id, { runtime_config: job.runtime_config });
+    }
+
     // Mark as running
     this._db.update(job.id, { status: 'running', started_at: new Date().toISOString() });
     this._db.logEvent(job.id, 'started', `Runtime: ${job.runtime}`);
@@ -247,8 +281,8 @@ export class OverClawck {
       this._db.logEvent(job.id, 'retry', `Attempt ${newCount}/${job.max_retries}: ${result.error.substring(0, 200)}`);
       this.log(`↻ Retry ${newCount}/${job.max_retries}: ${job.name} [${job.id.substring(0, 8)}]`);
 
-      // Wait a bit before retrying (exponential backoff: 5s, 10s, 20s)
-      await this.sleep(5000 * Math.pow(2, newCount - 1));
+      // Wait a bit before retrying (exponential backoff)
+      await this.sleep(this.getRetryBaseDelay(job) * Math.pow(2, newCount - 1));
 
       // Re-execute same prompt
       const retryResult = await this.executor.execute(job);
@@ -289,7 +323,7 @@ export class OverClawck {
       const diagPrompt = this.executor.buildDiagnosisPrompt(job, result.error || result.output);
       const diagJob: Job = { ...job, prompt: diagPrompt };
 
-      await this.sleep(5000 * Math.pow(2, newCount - 1));
+      await this.sleep(this.getRetryBaseDelay(job) * Math.pow(2, newCount - 1));
 
       const diagResult = await this.executor.execute(diagJob);
       if (diagResult.success) {
@@ -477,6 +511,16 @@ export class OverClawck {
         // Channel notify failed silently
       }
     }
+  }
+
+  // ─── Retry Delay ───────────────────────────────────────
+
+  private getRetryBaseDelay(job: Job): number {
+    // Priority: job runtime_config > runtime default > global config > fallback
+    if (job.runtime_config.retry_base_delay) return job.runtime_config.retry_base_delay;
+    const runtimeConfig = this.config.runtimes?.[job.runtime];
+    if (runtimeConfig?.retry_base_delay) return runtimeConfig.retry_base_delay;
+    return this.config.retry_base_delay || 5000;
   }
 
   // ─── Utilities ─────────────────────────────────────────

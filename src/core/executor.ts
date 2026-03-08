@@ -64,6 +64,13 @@ export class RuntimeExecutor {
     // OpenClaw: pipe the prompt to `openclaw run`
     const command = config.command || 'openclaw';
     const args = [...(config.args || ['run']), '--prompt', job.prompt];
+
+    // Add session-id if configured (enables session continuity)
+    const sessionId = config.session_id || job.runtime_config.session_id;
+    if (sessionId) {
+      args.push('--session-id', sessionId);
+    }
+
     return this.spawnProcess(command, args, config);
   }
 

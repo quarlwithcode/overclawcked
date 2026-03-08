@@ -244,6 +244,121 @@ describe('OverClawck', () => {
     });
   });
 
+  // ─── dependency validation on queue ──────────────────
+
+  describe('dependency validation', () => {
+    it('warns on nonexistent dependency IDs', () => {
+      const logSpy = vi.spyOn(console, 'log');
+      engine.queue(createTestJob({ depends_on: ['nonexistent-id'] }));
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('does not exist'));
+      logSpy.mockRestore();
+    });
+
+    it('warns when dependency is already failed', () => {
+      const logSpy = vi.spyOn(console, 'log');
+      const dep = engine.queue(createTestJob());
+      engine.complete({ id: dep.id, status: 'failed', error: 'boom' });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+      engine.queue(createTestJob({ depends_on: [dep.id] }));
+      expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('already failed'));
+      logSpy.mockRestore();
+      vi.unstubAllGlobals();
+    });
+  });
+
+  // ─── stuck job cleanup in tick ───────────────────────
+
+  describe('stuck job cleanup', () => {
+    it('auto-fails jobs with unresolvable deps on tick', async () => {
+      const dep = engine.queue(createTestJob());
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
+      engine.complete({ id: dep.id, status: 'failed', error: 'boom' });
+
+      const dependent = engine.queue(createTestJob({ depends_on: [dep.id] }));
+
+      await (engine as any).tick();
+
+      const updated = engine.get(dependent.id)!;
+      expect(updated.status).toBe('failed');
+      expect(updated.error).toContain('Unresolvable dependency');
+      vi.unstubAllGlobals();
+    });
+  });
+
+  // ─── workspace config ───────────────────────────────
+
+  describe('workspace config', () => {
+    it('propagates workspace as cwd to dispatched job', async () => {
+      const proc = createMockProcess(0, 'done');
+      mockSpawn.mockReturnValue(proc as any);
+
+      const config = createTestConfig({ workspace: '/tmp/test-workspace', poll_interval: 60 });
+      const eng = new OverClawck(config);
+      await eng.ready();
+
+      eng.queue(createTestJob({ runtime: 'shell' }));
+      await (eng as any).tick();
+      await new Promise(r => setTimeout(r, 50));
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Array),
+        expect.objectContaining({ cwd: '/tmp/test-workspace' }),
+      );
+
+      eng.close();
+      cleanupDir(config.data_dir);
+    });
+  });
+
+  // ─── configurable retry delay ───────────────────────
+
+  describe('configurable retry delay', () => {
+    it('uses config retry_base_delay', async () => {
+      const config = createTestConfig({ retry_base_delay: 10000 });
+      const eng = new OverClawck(config) as any;
+      await eng.ready();
+      const job = { runtime_config: {}, runtime: 'shell' };
+      expect(eng.getRetryBaseDelay(job)).toBe(10000);
+      eng.close();
+      cleanupDir(config.data_dir);
+    });
+
+    it('uses runtime-specific retry_base_delay over global', async () => {
+      const config = createTestConfig({
+        retry_base_delay: 5000,
+        runtimes: {
+          openclaw: { command: 'openclaw', args: ['run'], env: {}, timeout: 600, retry_base_delay: 15000 },
+        },
+      });
+      const eng = new OverClawck(config) as any;
+      await eng.ready();
+      const job = { runtime_config: {}, runtime: 'openclaw' };
+      expect(eng.getRetryBaseDelay(job)).toBe(15000);
+      eng.close();
+      cleanupDir(config.data_dir);
+    });
+
+    it('uses job runtime_config retry_base_delay over all', async () => {
+      const config = createTestConfig({ retry_base_delay: 5000 });
+      const eng = new OverClawck(config) as any;
+      await eng.ready();
+      const job = { runtime_config: { retry_base_delay: 20000 }, runtime: 'shell' };
+      expect(eng.getRetryBaseDelay(job)).toBe(20000);
+      eng.close();
+      cleanupDir(config.data_dir);
+    });
+  });
+
+  // ─── cwd in queue input ─────────────────────────────
+
+  describe('cwd in queue input', () => {
+    it('passes cwd from QueueJobInput into runtime_config', () => {
+      const job = engine.queue(createTestJob({ cwd: '/tmp/my-dir' }));
+      expect(job.runtime_config.cwd).toBe('/tmp/my-dir');
+    });
+  });
+
   // ─── notifications ────────────────────────────────────
 
   describe('notifications', () => {

@@ -259,6 +259,106 @@ describe('OverClawckDB', () => {
     });
   });
 
+  // ─── checkDependencies ─────────────────────────────────
+
+  describe('checkDependencies', () => {
+    it('returns ready:true for empty depends_on', () => {
+      const job = makeJob({ depends_on: '' });
+      db.insert(job);
+      const result = db.checkDependencies(job);
+      expect(result.ready).toBe(true);
+      expect(result.stuck).toBe(false);
+    });
+
+    it('returns ready:true when all deps completed', () => {
+      const dep = makeJob({ status: 'completed' });
+      db.insert(dep);
+      const job = makeJob({ depends_on: dep.id });
+      db.insert(job);
+      const result = db.checkDependencies(job);
+      expect(result.ready).toBe(true);
+      expect(result.stuck).toBe(false);
+    });
+
+    it('returns stuck:true for failed dependency', () => {
+      const dep = makeJob({ status: 'failed' });
+      db.insert(dep);
+      const job = makeJob({ depends_on: dep.id });
+      db.insert(job);
+      const result = db.checkDependencies(job);
+      expect(result.ready).toBe(false);
+      expect(result.stuck).toBe(true);
+      expect(result.reason).toContain('failed');
+    });
+
+    it('returns stuck:true for cancelled dependency', () => {
+      const dep = makeJob({ status: 'cancelled' });
+      db.insert(dep);
+      const job = makeJob({ depends_on: dep.id });
+      db.insert(job);
+      const result = db.checkDependencies(job);
+      expect(result.ready).toBe(false);
+      expect(result.stuck).toBe(true);
+      expect(result.reason).toContain('cancelled');
+    });
+
+    it('returns stuck:true for nonexistent dependency', () => {
+      const job = makeJob({ depends_on: 'nonexistent-id' });
+      db.insert(job);
+      const result = db.checkDependencies(job);
+      expect(result.ready).toBe(false);
+      expect(result.stuck).toBe(true);
+      expect(result.reason).toContain('does not exist');
+    });
+
+    it('returns ready:false, stuck:false for running dependency', () => {
+      const dep = makeJob({ status: 'running' });
+      db.insert(dep);
+      const job = makeJob({ depends_on: dep.id });
+      db.insert(job);
+      const result = db.checkDependencies(job);
+      expect(result.ready).toBe(false);
+      expect(result.stuck).toBe(false);
+    });
+  });
+
+  // ─── failStuckJobs ───────────────────────────────────
+
+  describe('failStuckJobs', () => {
+    it('auto-fails jobs with failed dependencies', () => {
+      const dep = makeJob({ status: 'failed' });
+      db.insert(dep);
+      const job = makeJob({ depends_on: dep.id, status: 'queued' });
+      db.insert(job);
+
+      const failed = db.failStuckJobs();
+      expect(failed.length).toBe(1);
+      expect(failed[0].id).toBe(job.id);
+      expect(failed[0].status).toBe('failed');
+      expect(failed[0].error).toContain('Unresolvable dependency');
+    });
+
+    it('auto-fails jobs with nonexistent dependencies', () => {
+      const job = makeJob({ depends_on: 'does-not-exist', status: 'queued' });
+      db.insert(job);
+
+      const failed = db.failStuckJobs();
+      expect(failed.length).toBe(1);
+      expect(failed[0].status).toBe('failed');
+    });
+
+    it('does not fail jobs with pending dependencies', () => {
+      const dep = makeJob({ status: 'running' });
+      db.insert(dep);
+      const job = makeJob({ depends_on: dep.id, status: 'queued' });
+      db.insert(job);
+
+      const failed = db.failStuckJobs();
+      expect(failed.length).toBe(0);
+      expect(db.getById(job.id)!.status).toBe('queued');
+    });
+  });
+
   // ─── getRunning ────────────────────────────────────────
 
   describe('getRunning', () => {

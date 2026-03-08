@@ -248,6 +248,67 @@ describe('RuntimeExecutor', () => {
     });
   });
 
+  // ─── OpenClaw session-id ────────────────────────────────
+
+  describe('OpenClaw session-id', () => {
+    it('includes --session-id when set in runtime_config', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc as any);
+
+      const job = makeJob({
+        runtime: 'openclaw',
+        prompt: 'do task',
+        runtime_config: { session_id: 'my-session-123' },
+      });
+      const promise = executor.execute(job);
+      proc.emit('close', 0);
+      await promise;
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'openclaw',
+        expect.arrayContaining(['--session-id', 'my-session-123']),
+        expect.any(Object),
+      );
+    });
+
+    it('does not include --session-id when not set', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc as any);
+
+      const job = makeJob({ runtime: 'openclaw', prompt: 'do task' });
+      const promise = executor.execute(job);
+      proc.emit('close', 0);
+      await promise;
+
+      const args = mockSpawn.mock.calls[0][1] as string[];
+      expect(args).not.toContain('--session-id');
+    });
+  });
+
+  // ─── workspace/cwd propagation ─────────────────────────
+
+  describe('cwd propagation', () => {
+    it('passes cwd from runtime_config to spawn', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc as any);
+
+      const job = makeJob({
+        runtime: 'shell',
+        prompt: 'pwd',
+        runtime_config: { cwd: '/tmp/workspace' },
+      });
+      const promise = executor.execute(job);
+      proc.emit('close', 0);
+      await promise;
+
+      expect(mockSpawn).toHaveBeenCalledWith(
+        '/bin/bash',
+        expect.any(Array),
+        expect.objectContaining({ cwd: '/tmp/workspace' }),
+      );
+    });
+  });
+
   // ─── buildDiagnosisPrompt ─────────────────────────────
 
   describe('buildDiagnosisPrompt', () => {

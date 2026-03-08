@@ -199,13 +199,48 @@ export class OverClawckDB {
    * Check if all dependencies for a job are completed.
    */
   areDependenciesMet(job: Job): boolean {
-    if (!job.depends_on || job.depends_on.trim() === '') return true;
+    return this.checkDependencies(job).ready;
+  }
+
+  /**
+   * Rich dependency check — returns whether deps are met, stuck, or still pending.
+   */
+  checkDependencies(job: Job): { ready: boolean; stuck: boolean; reason?: string } {
+    if (!job.depends_on || job.depends_on.trim() === '') return { ready: true, stuck: false };
     const depIds = job.depends_on.split(',').map(s => s.trim()).filter(Boolean);
     for (const depId of depIds) {
       const dep = this.getById(depId);
-      if (!dep || dep.status !== 'completed') return false;
+      if (!dep) return { ready: false, stuck: true, reason: `Dependency ${depId} does not exist` };
+      if (dep.status === 'failed' || dep.status === 'cancelled') {
+        return { ready: false, stuck: true, reason: `Dependency ${depId} is ${dep.status}` };
+      }
+      if (dep.status !== 'completed') return { ready: false, stuck: false };
     }
-    return true;
+    return { ready: true, stuck: false };
+  }
+
+  /**
+   * Auto-fail queued jobs whose dependencies can never be met.
+   */
+  failStuckJobs(): Job[] {
+    const candidates = this.queryRows(
+      "SELECT * FROM jobs WHERE status IN ('queued', 'scheduled') AND depends_on != ''"
+    );
+    const failed: Job[] = [];
+    for (const job of candidates) {
+      const check = this.checkDependencies(job);
+      if (check.stuck) {
+        this.update(job.id, {
+          status: 'failed',
+          completed_at: new Date().toISOString(),
+          error: `Unresolvable dependency: ${check.reason}`,
+        });
+        this.logEvent(job.id, 'failed', `Auto-failed: ${check.reason}`);
+        failed.push(this.getById(job.id)!);
+      }
+    }
+    if (failed.length > 0) this.save();
+    return failed;
   }
 
   getRunning(): Job[] {

@@ -18,7 +18,7 @@ const program = new Command();
 program
   .name('overclawck')
   .description('⚡🦀 OverClawck — Autonomous job queue for AI agents')
-  .version('0.1.0');
+  .version('0.1.1');
 
 // ─── Init ─────────────────────────────────────────────────
 
@@ -44,6 +44,9 @@ program
         spend_limits: { enabled: false, max_per_job: 5.0, max_per_day: 50.0 },
         notifications: { webhooks: [], notify_on: ['completed', 'failed'] },
         channel_notify_url: '',
+        workspace: '',
+        session_id: '',
+        retry_base_delay: 5000,
       };
       fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
     }
@@ -112,11 +115,16 @@ program
   .option('--client <name>', 'Client name')
   .option('--project <name>', 'Project name')
   .option('--cron <pattern>', 'Recurrence: every:30m, every:2h, daily:03:00')
+  .option('--cwd <path>', 'Working directory for this job')
+  .option('--session-id <id>', 'Session ID for OpenClaw continuity')
   .option('--no-continue', 'Stop queue if this job fails')
   .option('-d, --dir <path>', 'Data directory', '.overclawck')
   .action(async (name, prompt, opts) => {
     const config = loadConfig(opts.dir);
     const engine = await new OverClawck(config).ready();
+
+    const runtimeConfig: Record<string, any> = {};
+    if (opts.sessionId) runtimeConfig.session_id = opts.sessionId;
 
     const job = engine.queue({
       name,
@@ -129,6 +137,8 @@ program
       client: opts.client,
       project: opts.project,
       cron: opts.cron,
+      cwd: opts.cwd,
+      runtime_config: Object.keys(runtimeConfig).length > 0 ? runtimeConfig : undefined,
     });
 
     console.log(`\n  ⚡ Job queued!`);

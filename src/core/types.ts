@@ -117,6 +117,8 @@ export interface QueueJobInput {
   client?: string;
   project?: string;
   cron?: string;
+  /** Per-job working directory override */
+  cwd?: string;
 }
 
 export interface CompleteJobInput {
@@ -142,6 +144,8 @@ export interface RuntimeConfig {
   cwd?: string;
   /** Timeout in seconds (0 = no timeout) */
   timeout: number;
+  /** Base retry delay in ms (runtime-specific override) */
+  retry_base_delay?: number;
 }
 
 export interface ClawckIntegration {
@@ -203,6 +207,15 @@ export interface OverClawckConfig {
 
   /** Channel notification callback (for OpenClaw etc) */
   channel_notify_url: string;
+
+  /** Shared working directory for all jobs ('' = use process.cwd()) */
+  workspace: string;
+
+  /** Session ID passed to OpenClaw so all jobs share one agent session ('' = none) */
+  session_id: string;
+
+  /** Base retry delay in ms (default 5000) */
+  retry_base_delay: number;
 }
 
 // ─── Queue Stats ─────────────────────────────────────────
@@ -240,6 +253,7 @@ export const DEFAULT_RUNTIME_CONFIGS: Partial<Record<RuntimeType, RuntimeConfig>
     args: ['run'],
     env: {},
     timeout: 600,
+    retry_base_delay: 15000,
   },
   'claude-code': {
     command: 'claude',
@@ -291,6 +305,9 @@ export const DEFAULT_CONFIG: OverClawckConfig = {
     notify_on: ['completed', 'failed'],
   },
   channel_notify_url: '',
+  workspace: '',
+  session_id: '',
+  retry_base_delay: 5000,
 };
 
 export const JOB_PRIORITIES: JobPriority[] = ['critical', 'high', 'medium', 'low'];
