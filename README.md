@@ -1,6 +1,6 @@
 # ⚡🦀 OverClawck
 
-**Structured operating methodology for AI agents. Plan → Execute → Review → Report → Template.**
+**Structured operating methodology for AI agents — as a CLI or as a library. Plan → Execute → Review → Report → Template.**
 
 OverClawck is **Scrum for AI agents** — a persistent process layer that structures how AI agents plan, track, review, and learn from complex work. The agent does the work. OverClawck structures how it happens.
 

@@ -29,7 +29,8 @@
     "openclaw",
     "claude-code",
     "overclawck",
-    "cubicrew"
+    "cubicrew",
+    "sdk"
   ],
   "author": "Vince Quarles <vince@cubicrew.com>",
   "license": "MIT",
