@@ -348,6 +348,57 @@ Enable automatic time tracking for every job:
 
 Every job and task automatically gets a Clawck time entry: timer starts when the work begins, stops when it completes or fails.
 
+## Stability
+
+Honest accounting of what works, what's new, and what's vaporware.
+
+### Stable
+
+Battle-tested across real projects. Trust these.
+
+| Feature | Since | Notes |
+|---------|-------|-------|
+| Job queue (queue, list, status, log) | v0.1.0 | Core loop. Works. |
+| Dependency chaining | v0.1.0 | Jobs wait for predecessors. Proven in 16-min autonomous runs. |
+| Multi-runtime dispatch | v0.1.0 | OpenClaw, Claude Code, Gemini, Codex, shell, HTTP. |
+| Two-phase retry | v0.1.0 | Standard retry + diagnosis retry. Prevents prompt snowballing. |
+| SQLite persistence | v0.1.0 | Zero-config, embedded. No Redis, no Docker. |
+| REST API | v0.1.0 | Express. All endpoints tested. |
+| MCP server | v0.1.0 | stdio. Works in Claude Code, Cline, Cursor, OpenClaw. |
+| CLI | v0.1.0 | Full command set. |
+| Plans with phases | v0.2.0 | Sequential phases, parallel tasks within phases. |
+| Live progress streaming | v0.2.1 | One-way updates to `channel_notify_url`. |
+
+### Experimental
+
+Code exists. Tests pass (203/203). Used internally. But these are weeks old, not months — expect rough edges.
+
+| Feature | Since | Honest Assessment |
+|---------|-------|-------------------|
+| Task lifecycle (start/complete/fail/skip/note) | v0.2.2 | The methodology pivot. Agent-driven instead of engine-driven. Works in tests and internal use. Not yet validated across diverse real-world projects. |
+| Plan review & completion | v0.2.2 | Postcomp reports generate correctly. Whether the reports are *useful* depends on how disciplined the agent is about summaries. |
+| Snapshots | v0.2.2 | Point-in-time views. Simple feature, low risk. |
+| Templates | v0.2.2 | Save/list/create-from-template works. Template quality depends entirely on the source plan — garbage in, garbage out. |
+| Autonomous plan execution (`--auto-execute`) | v0.2.0 | Spawns cold-started agents via shell. Works but violates the philosophy — the agent loses context. Kept as escape hatch, not recommended path. |
+| Dashboard | v0.2.0 | Single-file HTML. Functional, not pretty. Shows jobs and stats. Doesn't yet show plans or tasks. |
+| Spend limits | v0.1.0 | Config exists. Enforcement is basic. Don't bet your budget on it. |
+| Cron/recurring jobs | v0.1.0 | Pattern parsing works. Long-running cron reliability is untested beyond hours. |
+
+### Planned
+
+Not built. No code. Just intent.
+
+| Feature | Target | Reality Check |
+|---------|--------|---------------|
+| Multi-agent coordination | v0.3.0 | The big vision — multiple AI tools reporting into shared plans. Architecture is clear but implementation is non-trivial. |
+| `auto_log: true` default | v0.3.0 | Trivial flip. Waiting for Clawck integration to be more widely tested first. |
+| Speculative execution | v0.3.0 | Competing approaches in parallel. Sounds cool. Resource implications are real. |
+| Sub-agent spawning | v0.3.0 | Letting agents spawn sub-agents within the methodology. Coordination complexity is high. |
+| Review-feedback loop | v0.3.0 | Agent reviews its own output and iterates. Risk of infinite loops if not bounded. |
+| Runtime capability matrix | v0.3.0 | Match tasks to runtimes by capability. Useful but not urgent. |
+| Hierarchical orchestration | v0.3.0 | Partner agents coordinating across organizations. Way out there. |
+| Pruuf integration | TBD | Outcome tracking. Pruuf itself doesn't exist yet. |
+
 ## Roadmap
 
 ### v0.3.0
