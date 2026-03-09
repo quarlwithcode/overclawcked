@@ -1,6 +1,9 @@
 /**
  * ⚡🦀 OverClawck
- * Autonomous job queue for AI agents. OverClock your digital employees.
+ * Structured operating methodology for AI agents. Plan → Execute → Review → Report → Template.
+ *
+ * CLI: `overclawck plan`, `overclawck task-start`, etc.
+ * SDK: Import classes directly for programmatic usage.
  */
 
 export { OverClawck } from './core/overclawck';

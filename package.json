@@ -13,7 +13,7 @@
     "start": "node dist/cli/index.js",
     "serve": "tsx src/cli/index.ts serve",
     "test": "vitest run",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
     "ai",
@@ -35,7 +35,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/quarlwithcode/overclawck.git"
+    "url": "https://github.com/quarlwithcode/overclawcked.git"
   },
   "homepage": "https://overclawck.dev",
   "dependencies": {

@@ -34,39 +34,140 @@ Every complex task follows this cycle. This is the OverClawck methodology.
 
 ## Quick Start
 
+> **Start here:** The agent-driven task lifecycle (`plan` → `approve` → `task-start` → `task-complete` → `plan-review` → `plan-complete`) is the recommended path. Legacy autonomous execution and the job queue still work but are not the primary abstraction.
+
 ```bash
 # Install
 npm install -g overclawck
 
 # Initialize
 overclawck init
+```
 
-# ─── The Methodology Flow ───
+**1. Create a plan**
 
-# 1. Plan — decompose work into phases and tasks
+```bash
 overclawck plan "Brand Launch" --phases "Research,Design,Implementation" --runtime openclaw
+# => Plan created: a1b2c3d4-... (3 phases, 3 tasks)
+```
 
-# 2. Approve — human reviews and approves the plan
-overclawck approve <plan-id>
+**2. Approve the plan**
 
-# 3. Execute — agent works through tasks
-overclawck task-start <task-id>
+```bash
+# Paste the plan ID from the output above
+overclawck approve a1b2c3d4-...
+# => Plan approved. 3 tasks ready.
+```
+
+**3. Work through tasks**
+
+```bash
+# List tasks to find their IDs
+overclawck plan-status a1b2c3d4-...
+# => Phase 1: Research
+# =>   [pending] e5f6a7b8-...  Research
+
+# Start, do the work, complete
+overclawck task-start e5f6a7b8-...
 # ... agent does the work ...
-overclawck task-complete <task-id> --summary "Completed brand research"
+overclawck task-complete e5f6a7b8-... --summary "Completed brand research"
+```
 
-# 4. Review — check progress holistically
-overclawck plan-review <plan-id>
+**4. Review and complete**
 
-# 5. Report — complete the plan, generate postcomp report
-overclawck plan-complete <plan-id>
+```bash
+overclawck plan-review a1b2c3d4-...
+# => Progress: 1/3 tasks complete (33%)
 
-# 6. Template — save for reuse
-overclawck template-save <plan-id> "brand-launch"
+# After all tasks are done:
+overclawck plan-complete a1b2c3d4-...
+# => Postcomp report generated.
+```
 
-# ─── Or use the legacy job queue ───
+**5. Save as template for reuse**
 
+```bash
+overclawck template-save a1b2c3d4-... "brand-launch"
+# Next time: overclawck plan-from-template brand-launch "Q2 Brand Refresh"
+```
+
+**Legacy job queue** (still supported):
+
+```bash
 overclawck queue "Research grants" "Find NEA grants for sustainability nonprofits" --runtime openclaw
 overclawck serve --start
+```
+
+## End-to-End Example
+
+A full methodology cycle for launching a blog — from plan creation through template extraction.
+
+```bash
+# 1. Initialize (if you haven't already)
+overclawck init
+# => Created .overclawck/config.json
+# => Created .overclawck/overclawck.db
+
+# 2. Create a plan with three phases
+overclawck plan "Blog Launch" --phases "Research,Draft,Review"
+# => Plan created: 7f3a91c2-4e8b-4d1f-b6a5-9c2d3e4f5a6b
+# =>   Phase 1: Research (1 task)
+# =>   Phase 2: Draft (1 task)
+# =>   Phase 3: Review (1 task)
+
+# 3. Approve the plan
+overclawck approve 7f3a91c2-4e8b-4d1f-b6a5-9c2d3e4f5a6b
+# => Plan "Blog Launch" approved. 3 tasks ready.
+
+# 4. Check plan status to see task IDs
+overclawck plan-status 7f3a91c2-4e8b-4d1f-b6a5-9c2d3e4f5a6b
+# => Plan: Blog Launch [running]
+# => Phase 1: Research
+# =>   [pending] a1b2c3d4-1111-2222-3333-444455556666  Research
+# => Phase 2: Draft
+# =>   [pending] a1b2c3d4-2222-3333-4444-555566667777  Draft
+# => Phase 3: Review
+# =>   [pending] a1b2c3d4-3333-4444-5555-666677778888  Review
+
+# 5. Start the first task
+overclawck task-start a1b2c3d4-1111-2222-3333-444455556666
+# => Task "Research" started.
+
+# 6. (Agent does the research work here)
+
+# 7. Add a progress note mid-task
+overclawck task-note a1b2c3d4-1111-2222-3333-444455556666 "Found 5 competitor blogs, analyzing gaps"
+
+# 8. Complete the task with a summary
+overclawck task-complete a1b2c3d4-1111-2222-3333-444455556666 --summary "Found 5 competitor blogs, identified 3 content gaps"
+# => Task "Research" completed.
+
+# 9. Continue with remaining tasks...
+overclawck task-start a1b2c3d4-2222-3333-4444-555566667777
+# (write the draft)
+overclawck task-complete a1b2c3d4-2222-3333-4444-555566667777 --summary "Drafted 3 blog posts targeting identified gaps"
+
+overclawck task-start a1b2c3d4-3333-4444-5555-666677778888
+# (review the drafts)
+overclawck task-complete a1b2c3d4-3333-4444-5555-666677778888 --summary "All posts reviewed, minor edits applied"
+
+# 10. Review progress
+overclawck plan-review 7f3a91c2-4e8b-4d1f-b6a5-9c2d3e4f5a6b
+# => Plan: Blog Launch
+# => Progress: 3/3 tasks complete (100%)
+# => All phases complete.
+
+# 11. Complete the plan — generates a postcomp report
+overclawck plan-complete 7f3a91c2-4e8b-4d1f-b6a5-9c2d3e4f5a6b
+# => Plan "Blog Launch" completed.
+# => Duration: 45m
+# => Tasks: 3 completed, 0 failed, 0 skipped
+# => Postcomp report saved.
+
+# 12. Save as a reusable template
+overclawck template-save 7f3a91c2-4e8b-4d1f-b6a5-9c2d3e4f5a6b "blog-launch"
+# => Template "blog-launch" saved.
+# Next time: overclawck plan-from-template blog-launch "Q2 Blog Sprint"
 ```
 
 ## How It Works
@@ -207,6 +308,31 @@ overclawck snapshot <plan-id>           # Point-in-time progress snapshot
 overclawck template-save <plan-id> <name>    # Save plan as template
 overclawck template-list                      # List saved templates
 overclawck plan-from-template <template> <name> # Create plan from template
+```
+
+## Programmatic Usage (SDK)
+
+OverClawck exports its core classes for use as a library:
+
+```ts
+import { OverClawck, PlanEngine } from 'overclawck';
+
+// Initialize the engine
+const engine = new OverClawck({ dbPath: '.overclawck/overclawck.db' });
+await engine.ready();
+
+// Create a plan programmatically
+const plan = engine.createPlan({
+  name: 'Automated Pipeline',
+  phases: [
+    { name: 'Extract', tasks: [{ name: 'Pull data', prompt: '...' }] },
+    { name: 'Transform', tasks: [{ name: 'Clean data', prompt: '...' }] },
+  ],
+});
+
+// Available exports:
+// OverClawck, OverClawckDB, PlanEngine, RuntimeExecutor,
+// ProgressStreamer, createServer, startMCPServer, and all types
 ```
 
 ## REST API
@@ -383,6 +509,7 @@ Code exists. Tests pass (203/203). Used internally. But these are weeks old, not
 | Dashboard | v0.2.0 | Single-file HTML. Functional, not pretty. Shows jobs and stats. Doesn't yet show plans or tasks. |
 | Spend limits | v0.1.0 | Config exists. Enforcement is basic. Don't bet your budget on it. |
 | Cron/recurring jobs | v0.1.0 | Pattern parsing works. Long-running cron reliability is untested beyond hours. |
+| Cost/token tracking | v0.1.0 | Fields exist. Spend limit (`max_per_day`) enforces. But the executor doesn't parse costs from runtimes — values stay 0 unless set externally via the `complete()` API. `max_per_job` is defined but not enforced. Treat as plumbing, not a feature. |
 
 ### Planned
 
