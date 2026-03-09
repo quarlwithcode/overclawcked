@@ -56,6 +56,24 @@ export class OverClawck {
   getPlanLog(id: string): ProgressEvent[] { return this.planner.getPlanLog(id); }
   purge(filters: { before?: string; status?: string; olderThanDays?: number } = {}): number { return this._db.purgeJobs(filters); }
 
+  // Task lifecycle
+  taskStart(taskId: string) { return this.planner.taskStart(taskId); }
+  taskComplete(taskId: string, summary?: string) { return this.planner.taskComplete(taskId, summary); }
+  taskFail(taskId: string, reason?: string) { return this.planner.taskFail(taskId, reason); }
+  taskSkip(taskId: string, reason?: string) { return this.planner.taskSkip(taskId, reason); }
+  taskNote(taskId: string, note: string) { return this.planner.taskNote(taskId, note); }
+
+  // Plan lifecycle
+  reviewPlan(id: string) { return this.planner.reviewPlan(id); }
+  completePlan(id: string, summary?: string) { return this.planner.completePlan(id, summary); }
+  snapshot(id: string) { return this.planner.snapshot(id); }
+  executePlanAuto(id: string) { return this.planner.executePlanAuto(id); }
+
+  // Templates
+  templateSave(planId: string, name: string) { return this.planner.templateSave(planId, name); }
+  templateList() { return this.planner.templateList(); }
+  planFromTemplate(name: string, planName: string, overrides?: any) { return this.planner.planFromTemplate(name, planName, overrides); }
+
   // ─── Queue a Job ───────────────────────────────────────
 
   queue(input: QueueJobInput): Job {

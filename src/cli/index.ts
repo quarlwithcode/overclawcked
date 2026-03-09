@@ -2,7 +2,7 @@
 
 /**
  * ⚡🦀 OverClawck — CLI
- * Command-line interface for autonomous AI agent job orchestration.
+ * Command-line interface for the OverClawck operating methodology.
  */
 
 import { Command } from 'commander';
@@ -17,8 +17,8 @@ const program = new Command();
 
 program
   .name('overclawck')
-  .description('⚡🦀 OverClawck — Autonomous job queue for AI agents')
-  .version('0.2.0');
+  .description('⚡🦀 OverClawck — Structured operating methodology for AI agents')
+  .version('0.2.2');
 
 // ─── Init ─────────────────────────────────────────────────
 
@@ -40,7 +40,7 @@ program
         default_client: '',
         default_project: '',
         runtimes: DEFAULT_RUNTIME_CONFIGS,
-        clawck: { enabled: false, url: 'http://localhost:3456', default_category: 'other' },
+        clawck: { enabled: false, url: 'http://localhost:3456', default_category: 'other', auto_log: false },
         spend_limits: { enabled: false, max_per_job: 5.0, max_per_day: 50.0 },
         notifications: { webhooks: [], notify_on: ['completed', 'failed'] },
         channel_notify_url: '',
@@ -221,43 +221,301 @@ program
 
 program
   .command('approve')
-  .description('Approve and start a draft plan')
+  .description('Approve a draft plan')
   .argument('<plan-id>', 'Plan ID')
+  .option('--auto-execute', 'Approve and begin autonomous execution (legacy behavior)')
   .option('-d, --dir <path>', 'Data directory', '.overclawck')
   .action(async (planId, opts) => {
     const config = loadConfig(opts.dir);
     const engine = await new OverClawck(config).ready();
 
     try {
-      const plan = await engine.approvePlan(planId);
-      const result = engine.getPlan(plan.id)!;
+      if (opts.autoExecute) {
+        const plan = await engine.executePlanAuto(planId);
+        const result = engine.getPlan(plan.id)!;
 
-      console.log(`\n  ⚡ Plan approved and running!`);
-      console.log(`  ├─ ID:       ${plan.id}`);
-      console.log(`  ├─ Name:     ${plan.name}`);
-      console.log(`  ├─ Status:   ${plan.status}`);
-      console.log(`  ├─ Phases:   ${result.phases.length}`);
-      console.log(`  ├─ Tasks:    ${result.tasks.length}`);
-      console.log(`  │`);
-      console.log(`  └─ Track: overclawck plan-status ${plan.id}\n`);
+        console.log(`\n  ⚡ Plan approved and running!`);
+        console.log(`  ├─ ID:       ${plan.id}`);
+        console.log(`  ├─ Name:     ${plan.name}`);
+        console.log(`  ├─ Status:   ${plan.status}`);
+        console.log(`  ├─ Phases:   ${result.phases.length}`);
+        console.log(`  ├─ Tasks:    ${result.tasks.length}`);
+        console.log(`  │`);
+        console.log(`  └─ Track: overclawck plan-status ${plan.id}\n`);
 
-      // Start engine to process jobs
-      engine.start();
+        // Start engine to process jobs
+        engine.start();
 
-      // Poll until plan completes
-      const check = setInterval(() => {
-        const p = engine.getPlan(planId);
-        if (p && (p.plan.status === 'completed' || p.plan.status === 'failed' || p.plan.status === 'cancelled')) {
-          clearInterval(check);
-          console.log(`\n  ⚡ Plan ${p.plan.status}: ${p.plan.name}`);
-          engine.stop();
-          engine.close();
-        }
-      }, 5000);
+        // Poll until plan completes
+        const check = setInterval(() => {
+          const p = engine.getPlan(planId);
+          if (p && (p.plan.status === 'completed' || p.plan.status === 'failed' || p.plan.status === 'cancelled')) {
+            clearInterval(check);
+            console.log(`\n  ⚡ Plan ${p.plan.status}: ${p.plan.name}`);
+            engine.stop();
+            engine.close();
+          }
+        }, 5000);
+      } else {
+        const plan = await engine.approvePlan(planId);
+
+        console.log(`\n  ⚡ Plan approved!`);
+        console.log(`  ├─ ID:       ${plan.id}`);
+        console.log(`  ├─ Name:     ${plan.name}`);
+        console.log(`  ├─ Status:   ${plan.status}`);
+        console.log(`  │`);
+        console.log(`  └─ Use task lifecycle commands to drive execution.\n`);
+        engine.close();
+      }
     } catch (err: any) {
       console.error(`  Error: ${err.message}`);
       engine.close();
     }
+  });
+
+// ─── Task Lifecycle ──────────────────────────────────────
+
+program
+  .command('task-start')
+  .description('Start a pending task')
+  .argument('<task-id>', 'Task ID')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (taskId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const task = await engine.taskStart(taskId);
+      console.log(`\n  ⚡ Task started: ${task.name} [${task.id.substring(0, 8)}]\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+program
+  .command('task-complete')
+  .description('Complete a running task')
+  .argument('<task-id>', 'Task ID')
+  .option('-s, --summary <text>', 'Completion summary')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (taskId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const task = await engine.taskComplete(taskId, opts.summary);
+      console.log(`\n  ✅ Task completed: ${task.name} [${task.id.substring(0, 8)}]\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+program
+  .command('task-fail')
+  .description('Fail a running task')
+  .argument('<task-id>', 'Task ID')
+  .option('-r, --reason <text>', 'Failure reason')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (taskId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const task = await engine.taskFail(taskId, opts.reason);
+      console.log(`\n  ❌ Task failed: ${task.name} [${task.id.substring(0, 8)}]\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+program
+  .command('task-skip')
+  .description('Skip a pending task')
+  .argument('<task-id>', 'Task ID')
+  .option('-r, --reason <text>', 'Skip reason')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (taskId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const task = await engine.taskSkip(taskId, opts.reason);
+      console.log(`\n  ⏭ Task skipped: ${task.name} [${task.id.substring(0, 8)}]\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+program
+  .command('task-note')
+  .description('Add a note to a task')
+  .argument('<task-id>', 'Task ID')
+  .argument('<note>', 'Note text')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (taskId, note, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      await engine.taskNote(taskId, note);
+      console.log(`\n  📝 Note added to task ${taskId.substring(0, 8)}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+// ─── Plan Lifecycle ──────────────────────────────────────
+
+program
+  .command('plan-review')
+  .description('Review plan progress')
+  .argument('<plan-id>', 'Plan ID')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (planId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    const review = engine.reviewPlan(planId);
+
+    if (!review) {
+      console.error(`  Plan not found: ${planId}`);
+      engine.close();
+      return;
+    }
+
+    console.log(`\n  ⚡🦀 Plan Review: ${review.plan.name}`);
+    console.log(`  ├─ Status:     ${review.plan.status}`);
+    console.log(`  ├─ Progress:   ${review.completion_pct}%`);
+    console.log(`  │`);
+
+    for (const { phase, tasks } of review.phases) {
+      const icon = phase.status === 'completed' ? '✅' : phase.status === 'failed' ? '❌' : phase.status === 'running' ? '⚡' : '⏳';
+      console.log(`  ├─ ${icon} ${phase.name} [${phase.status}]`);
+      for (const task of tasks) {
+        const tIcon = task.status === 'completed' ? '✅' : task.status === 'failed' ? '❌' : task.status === 'running' ? '⚡' : task.status === 'skipped' ? '⏭' : '⏳';
+        const summ = task.summary ? ` — ${task.summary.substring(0, 80)}` : '';
+        console.log(`  │  ${tIcon} ${task.name} [${task.status}]${summ}`);
+      }
+    }
+    console.log('');
+    engine.close();
+  });
+
+program
+  .command('plan-complete')
+  .description('Complete a plan and generate postcomp report')
+  .argument('<plan-id>', 'Plan ID')
+  .option('-s, --summary <text>', 'Completion summary')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (planId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const plan = await engine.completePlan(planId, opts.summary);
+      const report = plan.postcomp_report ? JSON.parse(plan.postcomp_report) : null;
+
+      console.log(`\n  ⚡ Plan completed: ${plan.name}`);
+      if (report) {
+        console.log(`  ├─ Tasks:    ${report.tasks_completed}/${report.total_tasks} completed, ${report.tasks_failed} failed, ${report.tasks_skipped} skipped`);
+        console.log(`  ├─ Duration: ${report.total_duration_minutes}m`);
+        console.log(`  ├─ Cost:     $${report.total_cost_usd.toFixed(2)}`);
+      }
+      console.log(`  └─ Done!\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+program
+  .command('snapshot')
+  .description('Get a point-in-time snapshot of plan progress')
+  .argument('<plan-id>', 'Plan ID')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (planId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const snap = engine.snapshot(planId);
+      console.log(`\n${snap.formatted}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+// ─── Templates ───────────────────────────────────────────
+
+program
+  .command('template-save')
+  .description('Save a plan as a reusable template')
+  .argument('<plan-id>', 'Plan ID')
+  .argument('<name>', 'Template name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (planId, name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const template = engine.templateSave(planId, name);
+      console.log(`\n  ⚡ Template saved: ${template.name}`);
+      console.log(`  ├─ Phases: ${template.phases.length}`);
+      console.log(`  └─ From plan: ${planId.substring(0, 8)}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+program
+  .command('template-list')
+  .description('List saved plan templates')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    const templates = engine.templateList();
+
+    if (templates.length === 0) {
+      console.log('\n  No templates found.\n');
+    } else {
+      console.log(`\n  📋 Templates (${templates.length}):\n`);
+      for (const t of templates) {
+        console.log(`  📄 ${t.name} — ${t.phases.length} phases (from: ${t.created_from_plan.substring(0, 8)})`);
+      }
+      console.log('');
+    }
+    engine.close();
+  });
+
+program
+  .command('plan-from-template')
+  .description('Create a new plan from a template')
+  .argument('<template>', 'Template name')
+  .argument('<name>', 'New plan name')
+  .option('--client <name>', 'Override client')
+  .option('--project <name>', 'Override project')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (template, name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    try {
+      const plan = engine.planFromTemplate(template, name, {
+        client: opts.client,
+        project: opts.project,
+      });
+      const result = engine.getPlan(plan.id)!;
+
+      console.log(`\n  ⚡ Plan created from template!`);
+      console.log(`  ├─ ID:       ${plan.id}`);
+      console.log(`  ├─ Name:     ${plan.name}`);
+      console.log(`  ├─ Template: ${template}`);
+      console.log(`  ├─ Phases:   ${result.phases.length}`);
+      console.log(`  ├─ Tasks:    ${result.tasks.length}`);
+      console.log(`  │`);
+      console.log(`  └─ Run: overclawck approve ${plan.id}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
   });
 
 // ─── Plans ───────────────────────────────────────────────
@@ -277,7 +535,7 @@ program
     } else {
       console.log(`\n  📋 Plans (${plans.length}):\n`);
       for (const p of plans) {
-        const icon = p.status === 'completed' ? '✅' : p.status === 'failed' ? '❌' : p.status === 'running' ? '⚡' : p.status === 'draft' ? '📝' : '📋';
+        const icon = p.status === 'completed' ? '✅' : p.status === 'failed' ? '❌' : p.status === 'running' ? '⚡' : p.status === 'draft' ? '📝' : p.status === 'approved' ? '✔' : '📋';
         console.log(`  ${icon} ${p.name} [${p.id.substring(0, 8)}] — ${p.status}`);
       }
       console.log('');
@@ -325,7 +583,7 @@ program
       const phaseIcon = phase.status === 'completed' ? '✅' : phase.status === 'failed' ? '❌' : phase.status === 'running' ? '⚡' : '⏳';
       console.log(`  ├─ ${phaseIcon} Phase ${phase.order_index + 1}: ${phase.name} [${phase.status}]`);
       for (const task of phaseTasks) {
-        const taskIcon = task.status === 'completed' ? '✅' : task.status === 'failed' ? '❌' : task.status === 'running' ? '⚡' : task.status === 'queued' ? '📋' : '⏳';
+        const taskIcon = task.status === 'completed' ? '✅' : task.status === 'failed' ? '❌' : task.status === 'running' ? '⚡' : task.status === 'queued' ? '📋' : task.status === 'skipped' ? '⏭' : '⏳';
         console.log(`  │  ${taskIcon} ${task.name} [${task.status}]${task.job_id ? ` job:${task.job_id.substring(0, 8)}` : ''}`);
       }
     }
@@ -475,19 +733,34 @@ program
 program
   .command('run')
   .description('Start the engine, process all queued jobs, then exit')
+  .option('--plan <plan-id>', 'Approve and auto-execute a plan')
   .option('-d, --dir <path>', 'Data directory', '.overclawck')
   .action(async (opts) => {
     const config = loadConfig(opts.dir);
     const engine = await new OverClawck(config).ready();
+
+    if (opts.plan) {
+      try {
+        await engine.executePlanAuto(opts.plan);
+        console.log(`\n  ⚡ Plan approved and executing...\n`);
+      } catch (err: any) {
+        console.error(`  Error: ${err.message}`);
+        engine.close();
+        return;
+      }
+    }
+
     const stats = engine.stats();
 
-    if (stats.queued === 0 && stats.scheduled === 0) {
+    if (stats.queued === 0 && stats.scheduled === 0 && !opts.plan) {
       console.log('\n  No jobs to process.\n');
       engine.close();
       return;
     }
 
-    console.log(`\n  ⚡ Processing ${stats.queued} queued + ${stats.scheduled} scheduled jobs...\n`);
+    if (!opts.plan) {
+      console.log(`\n  ⚡ Processing ${stats.queued} queued + ${stats.scheduled} scheduled jobs...\n`);
+    }
     engine.start();
 
     // Poll until queue is drained

@@ -157,6 +157,8 @@ export interface ClawckIntegration {
   url: string;
   /** Default category for Clawck entries */
   default_category: string;
+  /** Auto-log task completion to Clawck */
+  auto_log: boolean;
 }
 
 export interface SpendLimits {
@@ -270,6 +272,7 @@ export interface Plan {
   total_tokens_in: number;
   total_tokens_out: number;
   spec_version: string;
+  postcomp_report: string;
 }
 
 export interface Phase {
@@ -303,6 +306,9 @@ export interface PlanTask {
   runtime: RuntimeType | '';
   runtime_config: Record<string, any>;
   created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  summary: string;
 }
 
 export interface PlanInput {
@@ -346,9 +352,51 @@ export interface ProgressEvent {
   metadata?: Record<string, any>;
 }
 
+export interface PlanTemplate {
+  name: string;
+  description: string;
+  created_from_plan: string;
+  created_at: string;
+  phases: PhaseInput[];
+  client: string;
+  project: string;
+  runtime: RuntimeType;
+  runtime_config: Record<string, any>;
+}
+
+export interface PostcompReport {
+  plan_id: string;
+  plan_name: string;
+  completed_at: string;
+  summary: string;
+  total_duration_minutes: number;
+  tasks_completed: number;
+  tasks_failed: number;
+  tasks_skipped: number;
+  total_tasks: number;
+  time_per_task: Array<{ task_id: string; name: string; duration_minutes: number; status: string }>;
+  total_cost_usd: number;
+}
+
+export interface PlanSnapshot {
+  plan_id: string;
+  plan_name: string;
+  status: PlanStatus;
+  completion_pct: number;
+  elapsed_minutes: number;
+  phases: Array<{
+    name: string;
+    status: string;
+    tasks_done: number;
+    tasks_total: number;
+    tasks: Array<{ name: string; status: string; duration_minutes: number | null }>;
+  }>;
+  formatted: string;
+}
+
 // ─── Defaults ────────────────────────────────────────────
 
-export const SPEC_VERSION = '0.2.0';
+export const SPEC_VERSION = '0.2.2';
 
 export const DEFAULT_RUNTIME_CONFIGS: Partial<Record<RuntimeType, RuntimeConfig>> = {
   'openclaw': {
@@ -397,6 +445,7 @@ export const DEFAULT_CONFIG: OverClawckConfig = {
     enabled: false,
     url: 'http://localhost:3456',
     default_category: 'other',
+    auto_log: false,
   },
   spend_limits: {
     enabled: false,

@@ -736,6 +736,89 @@ describe('OverClawckDB', () => {
     });
   });
 
+  // ─── v0.2.2: New task columns ──────────────────────────
+
+  describe('v0.2.2 task columns', () => {
+    function makeTask(overrides: Partial<PlanTask> = {}): PlanTask {
+      return {
+        id: uuid(),
+        phase_id: 'phase-1',
+        plan_id: 'plan-1',
+        job_id: '',
+        name: 'test-task',
+        prompt: 'echo test',
+        order_index: 0,
+        depends_on_tasks: '',
+        status: 'pending',
+        task_type: 'execute',
+        runtime: '',
+        runtime_config: {},
+        created_at: new Date().toISOString(),
+        started_at: null,
+        completed_at: null,
+        summary: '',
+        ...overrides,
+      };
+    }
+
+    it('round-trips started_at, completed_at, summary', () => {
+      const task = makeTask({
+        started_at: '2025-06-01T00:00:00Z',
+        completed_at: '2025-06-01T01:00:00Z',
+        summary: 'Task completed successfully',
+      });
+      db.insertTask(task);
+      const found = db.getTaskById(task.id)!;
+      expect(found.started_at).toBe('2025-06-01T00:00:00Z');
+      expect(found.completed_at).toBe('2025-06-01T01:00:00Z');
+      expect(found.summary).toBe('Task completed successfully');
+    });
+
+    it('updates new columns via updateTask', () => {
+      const task = makeTask();
+      db.insertTask(task);
+      db.updateTask(task.id, {
+        started_at: '2025-06-01T00:00:00Z',
+        completed_at: '2025-06-01T01:00:00Z',
+        summary: 'Updated summary',
+      } as any);
+      const found = db.getTaskById(task.id)!;
+      expect(found.started_at).toBe('2025-06-01T00:00:00Z');
+      expect(found.summary).toBe('Updated summary');
+    });
+  });
+
+  // ─── v0.2.2: postcomp_report on plans ────────────────
+
+  describe('v0.2.2 postcomp_report', () => {
+    it('round-trips postcomp_report on plans', () => {
+      const plan = {
+        id: uuid(),
+        name: 'report-test',
+        description: '',
+        status: 'draft' as const,
+        created_at: new Date().toISOString(),
+        approved_at: null,
+        started_at: null,
+        completed_at: null,
+        client: '',
+        project: '',
+        runtime: 'shell' as const,
+        runtime_config: {},
+        max_phase_retries: 2,
+        continue_on_phase_failure: false,
+        total_cost_usd: 0,
+        total_tokens_in: 0,
+        total_tokens_out: 0,
+        spec_version: SPEC_VERSION,
+        postcomp_report: '{"summary":"test report"}',
+      };
+      db.insertPlan(plan);
+      const found = db.getPlanById(plan.id)!;
+      expect(found.postcomp_report).toBe('{"summary":"test report"}');
+    });
+  });
+
   // ─── close ─────────────────────────────────────────────
 
   describe('close', () => {

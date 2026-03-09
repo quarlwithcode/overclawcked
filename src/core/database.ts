@@ -151,6 +151,12 @@ export class OverClawckDB {
     )`);
     this.db.run(`CREATE INDEX IF NOT EXISTS idx_planlog_plan ON plan_log(plan_id)`);
 
+    // v0.2.2: Task lifecycle columns
+    try { this.db.run("ALTER TABLE plan_tasks ADD COLUMN started_at TEXT"); } catch {}
+    try { this.db.run("ALTER TABLE plan_tasks ADD COLUMN completed_at TEXT"); } catch {}
+    try { this.db.run("ALTER TABLE plan_tasks ADD COLUMN summary TEXT NOT NULL DEFAULT ''"); } catch {}
+    try { this.db.run("ALTER TABLE plans ADD COLUMN postcomp_report TEXT NOT NULL DEFAULT ''"); } catch {}
+
     this.db.run(`CREATE TABLE IF NOT EXISTS job_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       job_id TEXT NOT NULL,
@@ -494,9 +500,9 @@ export class OverClawckDB {
 
   insertPlan(plan: Plan): Plan {
     this.db.run(
-      `INSERT INTO plans (id, name, description, status, created_at, approved_at, started_at, completed_at, client, project, runtime, runtime_config, max_phase_retries, continue_on_phase_failure, total_cost_usd, total_tokens_in, total_tokens_out, spec_version)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [plan.id, plan.name, plan.description, plan.status, plan.created_at, plan.approved_at, plan.started_at, plan.completed_at, plan.client, plan.project, plan.runtime, JSON.stringify(plan.runtime_config), plan.max_phase_retries, plan.continue_on_phase_failure ? 1 : 0, plan.total_cost_usd, plan.total_tokens_in, plan.total_tokens_out, plan.spec_version]
+      `INSERT INTO plans (id, name, description, status, created_at, approved_at, started_at, completed_at, client, project, runtime, runtime_config, max_phase_retries, continue_on_phase_failure, total_cost_usd, total_tokens_in, total_tokens_out, spec_version, postcomp_report)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [plan.id, plan.name, plan.description, plan.status, plan.created_at, plan.approved_at, plan.started_at, plan.completed_at, plan.client, plan.project, plan.runtime, JSON.stringify(plan.runtime_config), plan.max_phase_retries, plan.continue_on_phase_failure ? 1 : 0, plan.total_cost_usd, plan.total_tokens_in, plan.total_tokens_out, plan.spec_version, plan.postcomp_report || '']
     );
     this.save();
     return plan;
@@ -517,6 +523,7 @@ export class OverClawckDB {
       max_phase_retries: v => v,
       continue_on_phase_failure: v => v ? 1 : 0,
       total_cost_usd: v => v, total_tokens_in: v => v, total_tokens_out: v => v,
+      postcomp_report: v => v,
     };
 
     for (const [key, transform] of Object.entries(map)) {
@@ -618,9 +625,9 @@ export class OverClawckDB {
 
   insertTask(task: PlanTask): PlanTask {
     this.db.run(
-      `INSERT INTO plan_tasks (id, phase_id, plan_id, job_id, name, prompt, order_index, depends_on_tasks, status, task_type, runtime, runtime_config, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [task.id, task.phase_id, task.plan_id, task.job_id, task.name, task.prompt, task.order_index, task.depends_on_tasks, task.status, task.task_type, task.runtime, JSON.stringify(task.runtime_config), task.created_at]
+      `INSERT INTO plan_tasks (id, phase_id, plan_id, job_id, name, prompt, order_index, depends_on_tasks, status, task_type, runtime, runtime_config, created_at, started_at, completed_at, summary)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [task.id, task.phase_id, task.plan_id, task.job_id, task.name, task.prompt, task.order_index, task.depends_on_tasks, task.status, task.task_type, task.runtime, JSON.stringify(task.runtime_config), task.created_at, task.started_at || null, task.completed_at || null, task.summary || '']
     );
     this.save();
     return task;
@@ -637,6 +644,7 @@ export class OverClawckDB {
       job_id: v => v, status: v => v, name: v => v, prompt: v => v,
       depends_on_tasks: v => v, task_type: v => v, runtime: v => v,
       runtime_config: v => JSON.stringify(v),
+      started_at: v => v, completed_at: v => v, summary: v => v,
     };
 
     for (const [key, transform] of Object.entries(map)) {
@@ -671,7 +679,7 @@ export class OverClawckDB {
     return results;
   }
 
-  private getTaskById(id: string): PlanTask | null {
+  getTaskById(id: string): PlanTask | null {
     const stmt = this.db.prepare('SELECT * FROM plan_tasks WHERE id = ?');
     stmt.bind([id]);
     if (stmt.step()) { const row = stmt.getAsObject(); stmt.free(); return this.rowToTask(row); }
@@ -766,6 +774,7 @@ export class OverClawckDB {
       total_tokens_in: row.total_tokens_in || 0,
       total_tokens_out: row.total_tokens_out || 0,
       spec_version: row.spec_version,
+      postcomp_report: row.postcomp_report || '',
     };
   }
 
@@ -803,6 +812,9 @@ export class OverClawckDB {
       runtime: row.runtime || '',
       runtime_config: JSON.parse(row.runtime_config || '{}'),
       created_at: row.created_at,
+      started_at: row.started_at || null,
+      completed_at: row.completed_at || null,
+      summary: row.summary || '',
     };
   }
 

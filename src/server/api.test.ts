@@ -41,7 +41,7 @@ describe('REST API', () => {
       const res = await request(app).get('/api/health');
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('ok');
-      expect(res.body.version).toBe('0.2.0');
+      expect(res.body.version).toBe('0.2.2');
       expect(res.body).toHaveProperty('engine_running');
     });
   });
@@ -313,7 +313,7 @@ describe('REST API', () => {
 
       const res = await request(app).post(`/api/plans/${createRes.body.id}/approve`);
       expect(res.status).toBe(200);
-      expect(res.body.status).toBe('running');
+      expect(res.body.status).toBe('approved');
     });
 
     it('POST /api/plans/:id/cancel cancels a plan', async () => {
@@ -345,6 +345,130 @@ describe('REST API', () => {
       const res = await request(app).get(`/api/plans/${createRes.body.id}/log`);
       expect(res.status).toBe(200);
       expect(Array.isArray(res.body)).toBe(true);
+    });
+  });
+
+  // ─── v0.2.2: Task Lifecycle Endpoints ──────────────────
+
+  describe('v0.2.2 task lifecycle endpoints', () => {
+    let planId: string;
+    let taskId: string;
+
+    beforeAll(async () => {
+      const createRes = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Lifecycle Plan',
+          phases: [{ name: 'P1', tasks: [{ name: 'T1', prompt: 'echo test' }] }],
+        });
+      planId = createRes.body.id;
+
+      // Approve it
+      await request(app).post(`/api/plans/${planId}/approve`);
+
+      // Get task ID
+      const planRes = await request(app).get(`/api/plans/${planId}`);
+      taskId = planRes.body.tasks[0].id;
+    });
+
+    it('POST /api/tasks/:id/start starts a task', async () => {
+      const res = await request(app).post(`/api/tasks/${taskId}/start`);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('running');
+    });
+
+    it('POST /api/tasks/:id/complete completes a task', async () => {
+      const res = await request(app)
+        .post(`/api/tasks/${taskId}/complete`)
+        .send({ summary: 'Done' });
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('completed');
+      expect(res.body.summary).toBe('Done');
+    });
+
+    it('POST /api/tasks/:id/fail returns 400 for non-running task', async () => {
+      const res = await request(app)
+        .post(`/api/tasks/${taskId}/fail`)
+        .send({ reason: 'oops' });
+      expect(res.status).toBe(400);
+    });
+
+    it('GET /api/plans/:id/review returns review', async () => {
+      const res = await request(app).get(`/api/plans/${planId}/review`);
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('completion_pct');
+      expect(res.body).toHaveProperty('phases');
+    });
+
+    it('GET /api/plans/:id/snapshot returns snapshot', async () => {
+      const res = await request(app).get(`/api/plans/${planId}/snapshot`);
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveProperty('formatted');
+      expect(res.body).toHaveProperty('completion_pct');
+    });
+
+    it('GET /api/plans/:id/review returns 404 for missing', async () => {
+      const res = await request(app).get('/api/plans/nonexistent/review');
+      expect(res.status).toBe(404);
+    });
+
+    it('GET /api/plans/:id/snapshot returns 404 for missing', async () => {
+      const res = await request(app).get('/api/plans/nonexistent/snapshot');
+      expect(res.status).toBe(404);
+    });
+  });
+
+  // ─── v0.2.2: Template Endpoints ────────────────────────
+
+  describe('v0.2.2 template endpoints', () => {
+    it('POST /api/templates + GET /api/templates round-trip', async () => {
+      const createRes = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Template Source',
+          phases: [{ name: 'P1', tasks: [{ name: 'T1', prompt: 'echo test' }] }],
+        });
+
+      const saveRes = await request(app)
+        .post('/api/templates')
+        .send({ plan_id: createRes.body.id, name: 'api-template' });
+      expect(saveRes.status).toBe(201);
+      expect(saveRes.body.name).toBe('api-template');
+
+      const listRes = await request(app).get('/api/templates');
+      expect(listRes.status).toBe(200);
+      expect(Array.isArray(listRes.body)).toBe(true);
+      expect(listRes.body.some((t: any) => t.name === 'api-template')).toBe(true);
+    });
+
+    it('POST /api/plans/from-template creates plan', async () => {
+      const res = await request(app)
+        .post('/api/plans/from-template')
+        .send({ template_name: 'api-template', plan_name: 'From API Template' });
+      expect(res.status).toBe(201);
+      expect(res.body.name).toBe('From API Template');
+      expect(res.body.status).toBe('draft');
+    });
+  });
+
+  // ─── v0.2.2: Plan Complete Endpoint ────────────────────
+
+  describe('v0.2.2 plan complete endpoint', () => {
+    it('POST /api/plans/:id/complete completes a plan', async () => {
+      const createRes = await request(app)
+        .post('/api/plans')
+        .send({
+          name: 'Complete Plan',
+          phases: [{ name: 'P1', tasks: [{ name: 'T1', prompt: 'echo test' }] }],
+        });
+
+      await request(app).post(`/api/plans/${createRes.body.id}/approve`);
+
+      const res = await request(app)
+        .post(`/api/plans/${createRes.body.id}/complete`)
+        .send({ summary: 'All done' });
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('completed');
     });
   });
 });

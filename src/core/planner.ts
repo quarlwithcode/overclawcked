@@ -1,12 +1,16 @@
 /**
  * ⚡🦀 OverClawck — Plan Engine
- * Project-level orchestration: phases run sequentially, tasks within a phase run in parallel.
+ * v0.2.2: Operating methodology — agent drives execution via task lifecycle methods.
+ * Phases run sequentially, tasks within a phase run in parallel.
  */
 
 import { v4 as uuid } from 'uuid';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'fs';
+import { join } from 'path';
 import {
   Plan, Phase, PlanTask, PlanInput, PhaseInput, TaskInput,
   ProgressEvent, OverClawckConfig, SPEC_VERSION,
+  PlanTemplate, PostcompReport, PlanSnapshot,
 } from './types';
 import { OverClawckDB } from './database';
 import { ProgressStreamer } from './progress';
@@ -45,6 +49,7 @@ export class PlanEngine {
       total_tokens_in: 0,
       total_tokens_out: 0,
       spec_version: SPEC_VERSION,
+      postcomp_report: '',
     };
 
     this.db.insertPlan(plan);
@@ -99,6 +104,9 @@ export class PlanEngine {
           runtime: taskInput.runtime || '',
           runtime_config: taskInput.runtime_config || {},
           created_at: now,
+          started_at: null,
+          completed_at: null,
+          summary: '',
         };
         this.db.insertTask(task);
       }
@@ -107,27 +115,28 @@ export class PlanEngine {
     return plan;
   }
 
-  // ─── Approve Plan ─────────────────────────────────────
+  // ─── Approve Plan (v0.2.2: approve only, no execution) ─
 
   async approvePlan(planId: string): Promise<Plan> {
     const plan = this.db.getPlanById(planId);
     if (!plan) throw new Error(`Plan not found: ${planId}`);
     if (plan.status !== 'draft') throw new Error(`Plan is not in draft status: ${plan.status}`);
 
-    const now = new Date().toISOString();
     this.db.updatePlan(planId, {
       status: 'approved',
-      approved_at: now,
+      approved_at: new Date().toISOString(),
     });
 
-    this.db.updatePlan(planId, {
-      status: 'running',
-      started_at: now,
-    });
+    return this.db.getPlanById(planId)!;
+  }
 
+  // ─── Execute Plan Auto (escape hatch: old approve+execute) ─
+
+  async executePlanAuto(planId: string): Promise<Plan> {
+    const plan = await this.approvePlan(planId);
+    this.db.updatePlan(planId, { status: 'running', started_at: new Date().toISOString() });
     const updated = this.db.getPlanById(planId)!;
 
-    // Execute asynchronously (non-blocking)
     this.executePlan(updated).catch(err => {
       this.db.updatePlan(planId, {
         status: 'failed',
@@ -136,7 +145,372 @@ export class PlanEngine {
       this.progress.planFailed(updated, err.message);
     });
 
+    return this.db.getPlanById(planId)!;
+  }
+
+  // ─── Task Lifecycle ────────────────────────────────────
+
+  async taskStart(taskId: string): Promise<PlanTask> {
+    const task = this.db.getTaskById(taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+    if (task.status !== 'pending') throw new Error(`Task is not pending: ${task.status}`);
+
+    const now = new Date().toISOString();
+    this.db.updateTask(taskId, { status: 'running', started_at: now });
+
+    // Auto-transition phase to running if still pending
+    const phase = this.db.getPhaseById(task.phase_id);
+    if (phase && phase.status === 'pending') {
+      this.db.updatePhase(phase.id, { status: 'running', started_at: now });
+    }
+
+    // Auto-transition plan to running if still approved
+    const plan = this.db.getPlanById(task.plan_id);
+    if (plan && plan.status === 'approved') {
+      this.db.updatePlan(plan.id, { status: 'running', started_at: now });
+    }
+
+    this.logPlanEvent(task.plan_id, 'task_started', `Task "${task.name}" started`, task.phase_id, taskId);
+    this.progress.emit({
+      plan_id: task.plan_id,
+      phase_id: task.phase_id,
+      task_id: taskId,
+      event: 'task_started',
+      message: `Task "${task.name}" started`,
+      timestamp: now,
+    }).catch(() => {});
+
+    return this.db.getTaskById(taskId)!;
+  }
+
+  async taskComplete(taskId: string, summary?: string): Promise<PlanTask> {
+    const task = this.db.getTaskById(taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+    if (task.status !== 'running') throw new Error(`Task is not running: ${task.status}`);
+
+    const now = new Date().toISOString();
+    this.db.updateTask(taskId, {
+      status: 'completed',
+      completed_at: now,
+      summary: summary || '',
+    });
+
+    this.logPlanEvent(task.plan_id, 'task_completed', `Task "${task.name}" completed${summary ? ': ' + summary.substring(0, 200) : ''}`, task.phase_id, taskId);
+
+    // Clawck auto-log
+    if (this.config.clawck.enabled && this.config.clawck.auto_log) {
+      this.clawckLogTask(task, summary || '').catch(() => {});
+    }
+
+    this.checkPhaseCompletion(task.phase_id);
+
+    return this.db.getTaskById(taskId)!;
+  }
+
+  async taskFail(taskId: string, reason?: string): Promise<PlanTask> {
+    const task = this.db.getTaskById(taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+    if (task.status !== 'running') throw new Error(`Task is not running: ${task.status}`);
+
+    const now = new Date().toISOString();
+    this.db.updateTask(taskId, {
+      status: 'failed',
+      completed_at: now,
+      summary: reason || '',
+    });
+
+    this.logPlanEvent(task.plan_id, 'task_failed', `Task "${task.name}" failed${reason ? ': ' + reason.substring(0, 200) : ''}`, task.phase_id, taskId);
+
+    // If phase continue_on_task_failure=false, fail the phase
+    const phase = this.db.getPhaseById(task.phase_id);
+    if (phase && !phase.continue_on_task_failure) {
+      this.db.updatePhase(phase.id, { status: 'failed', completed_at: now });
+      this.logPlanEvent(task.plan_id, 'phase_failed', `Phase "${phase.name}" failed due to task failure`, task.phase_id);
+    }
+
+    this.checkPhaseCompletion(task.phase_id);
+
+    return this.db.getTaskById(taskId)!;
+  }
+
+  async taskSkip(taskId: string, reason?: string): Promise<PlanTask> {
+    const task = this.db.getTaskById(taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+    if (task.status !== 'pending') throw new Error(`Task is not pending: ${task.status}`);
+
+    this.db.updateTask(taskId, {
+      status: 'skipped',
+      summary: reason || '',
+    });
+
+    this.logPlanEvent(task.plan_id, 'task_skipped', `Task "${task.name}" skipped${reason ? ': ' + reason.substring(0, 200) : ''}`, task.phase_id, taskId);
+
+    this.checkPhaseCompletion(task.phase_id);
+
+    return this.db.getTaskById(taskId)!;
+  }
+
+  async taskNote(taskId: string, note: string): Promise<void> {
+    const task = this.db.getTaskById(taskId);
+    if (!task) throw new Error(`Task not found: ${taskId}`);
+
+    this.logPlanEvent(task.plan_id, 'task_note', note, task.phase_id, taskId);
+  }
+
+  // ─── Phase Completion Check ────────────────────────────
+
+  private checkPhaseCompletion(phaseId: string): void {
+    const phase = this.db.getPhaseById(phaseId);
+    if (!phase) return;
+    // Already terminal — no-op
+    if (phase.status === 'completed' || phase.status === 'failed') return;
+
+    const tasks = this.db.getTasksByPhase(phaseId);
+    const allTerminal = tasks.every(t => t.status === 'completed' || t.status === 'failed' || t.status === 'skipped');
+    if (!allTerminal) return;
+
+    const anyFailed = tasks.some(t => t.status === 'failed');
+    const now = new Date().toISOString();
+
+    if (anyFailed && !phase.continue_on_task_failure) {
+      this.db.updatePhase(phaseId, { status: 'failed', completed_at: now });
+      this.logPlanEvent(phase.plan_id, 'phase_failed', `Phase "${phase.name}" failed`, phaseId);
+    } else {
+      this.db.updatePhase(phaseId, { status: 'completed', completed_at: now });
+      this.logPlanEvent(phase.plan_id, 'phase_completed', `Phase "${phase.name}" completed`, phaseId);
+    }
+  }
+
+  // ─── Plan Review, Completion, Snapshot ─────────────────
+
+  reviewPlan(planId: string): { plan: Plan; completion_pct: number; phases: Array<{ phase: Phase; tasks: PlanTask[] }> } | null {
+    const plan = this.db.getPlanById(planId);
+    if (!plan) return null;
+
+    const phases = this.db.getPhasesByPlan(planId);
+    const allTasks = this.db.getTasksByPlan(planId);
+    const completedTasks = allTasks.filter(t => t.status === 'completed').length;
+    const pct = allTasks.length > 0 ? Math.round((completedTasks / allTasks.length) * 100) : 0;
+
+    return {
+      plan,
+      completion_pct: pct,
+      phases: phases.map(p => ({
+        phase: p,
+        tasks: allTasks.filter(t => t.phase_id === p.id),
+      })),
+    };
+  }
+
+  async completePlan(planId: string, summary?: string): Promise<Plan> {
+    const plan = this.db.getPlanById(planId);
+    if (!plan) throw new Error(`Plan not found: ${planId}`);
+    if (plan.status !== 'approved' && plan.status !== 'running') {
+      throw new Error(`Plan cannot be completed from status: ${plan.status}`);
+    }
+
+    const now = new Date().toISOString();
+    const report = this.generatePostcompReport(planId, summary);
+
+    this.db.updatePlan(planId, {
+      status: 'completed',
+      completed_at: now,
+      postcomp_report: JSON.stringify(report),
+    });
+
+    this.logPlanEvent(planId, 'plan_completed', `Plan "${plan.name}" completed`);
+
+    // POST report to channel_notify_url if configured
+    if (this.config.channel_notify_url) {
+      try {
+        await fetch(this.config.channel_notify_url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            event: 'plan_completed',
+            plan_id: planId,
+            plan_name: plan.name,
+            message: `Plan "${plan.name}" completed`,
+            report,
+          }),
+        });
+      } catch {}
+    }
+
+    const updated = this.db.getPlanById(planId)!;
+    this.progress.planCompleted(updated).catch(() => {});
+
     return updated;
+  }
+
+  snapshot(planId: string): PlanSnapshot {
+    const plan = this.db.getPlanById(planId);
+    if (!plan) throw new Error(`Plan not found: ${planId}`);
+
+    const phases = this.db.getPhasesByPlan(planId);
+    const allTasks = this.db.getTasksByPlan(planId);
+    const completedTasks = allTasks.filter(t => t.status === 'completed').length;
+    const totalTasks = allTasks.length;
+    const pct = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+
+    const elapsed = plan.started_at
+      ? ((plan.completed_at ? new Date(plan.completed_at).getTime() : Date.now()) - new Date(plan.started_at).getTime()) / 60000
+      : 0;
+
+    const phaseSnapshots = phases.map(p => {
+      const pTasks = allTasks.filter(t => t.phase_id === p.id);
+      const done = pTasks.filter(t => t.status === 'completed' || t.status === 'failed' || t.status === 'skipped').length;
+
+      return {
+        name: p.name,
+        status: p.status,
+        tasks_done: done,
+        tasks_total: pTasks.length,
+        tasks: pTasks.map(t => ({
+          name: t.name,
+          status: t.status,
+          duration_minutes: t.started_at && t.completed_at
+            ? (new Date(t.completed_at).getTime() - new Date(t.started_at).getTime()) / 60000
+            : null,
+        })),
+      };
+    });
+
+    // Build formatted text
+    const lines: string[] = [];
+    lines.push(`Plan: ${plan.name} [${plan.status}]`);
+    lines.push(`Progress: ${completedTasks}/${totalTasks} tasks (${pct}%)`);
+    lines.push(`Elapsed: ${elapsed.toFixed(1)}m`);
+    lines.push('');
+
+    for (const ps of phaseSnapshots) {
+      const icon = ps.status === 'completed' ? '✅' : ps.status === 'failed' ? '❌' : ps.status === 'running' ? '⚡' : '⏳';
+      lines.push(`${icon} ${ps.name} [${ps.tasks_done}/${ps.tasks_total}]`);
+      for (const t of ps.tasks) {
+        const tIcon = t.status === 'completed' ? '✅' : t.status === 'failed' ? '❌' : t.status === 'running' ? '⚡' : t.status === 'skipped' ? '⏭' : '⏳';
+        const dur = t.duration_minutes !== null ? ` (${t.duration_minutes.toFixed(1)}m)` : '';
+        lines.push(`  ${tIcon} ${t.name} [${t.status}]${dur}`);
+      }
+    }
+
+    return {
+      plan_id: planId,
+      plan_name: plan.name,
+      status: plan.status,
+      completion_pct: pct,
+      elapsed_minutes: Math.round(elapsed * 10) / 10,
+      phases: phaseSnapshots,
+      formatted: lines.join('\n'),
+    };
+  }
+
+  private generatePostcompReport(planId: string, summary?: string): PostcompReport {
+    const plan = this.db.getPlanById(planId)!;
+    const allTasks = this.db.getTasksByPlan(planId);
+
+    const completed = allTasks.filter(t => t.status === 'completed').length;
+    const failed = allTasks.filter(t => t.status === 'failed').length;
+    const skipped = allTasks.filter(t => t.status === 'skipped').length;
+
+    const timePerTask = allTasks.map(t => {
+      const dur = t.started_at && t.completed_at
+        ? (new Date(t.completed_at).getTime() - new Date(t.started_at).getTime()) / 60000
+        : 0;
+      return { task_id: t.id, name: t.name, duration_minutes: Math.round(dur * 10) / 10, status: t.status };
+    });
+
+    const totalDuration = plan.started_at
+      ? (Date.now() - new Date(plan.started_at).getTime()) / 60000
+      : 0;
+
+    return {
+      plan_id: planId,
+      plan_name: plan.name,
+      completed_at: new Date().toISOString(),
+      summary: summary || '',
+      total_duration_minutes: Math.round(totalDuration * 10) / 10,
+      tasks_completed: completed,
+      tasks_failed: failed,
+      tasks_skipped: skipped,
+      total_tasks: allTasks.length,
+      time_per_task: timePerTask,
+      total_cost_usd: plan.total_cost_usd,
+    };
+  }
+
+  // ─── Templates ─────────────────────────────────────────
+
+  templateSave(planId: string, templateName: string): PlanTemplate {
+    const plan = this.db.getPlanById(planId);
+    if (!plan) throw new Error(`Plan not found: ${planId}`);
+
+    const phases = this.db.getPhasesByPlan(planId);
+    const allTasks = this.db.getTasksByPlan(planId);
+
+    const phaseInputs: PhaseInput[] = phases.map(p => {
+      const pTasks = allTasks.filter(t => t.phase_id === p.id);
+      return {
+        name: p.name,
+        description: p.description,
+        tasks: pTasks.map(t => ({
+          name: t.name,
+          prompt: t.prompt,
+          task_type: t.task_type,
+          runtime: t.runtime || undefined,
+        } as any)),
+        review_prompt: p.review_prompt || undefined,
+        continue_on_task_failure: p.continue_on_task_failure,
+      };
+    });
+
+    const template: PlanTemplate = {
+      name: templateName,
+      description: plan.description,
+      created_from_plan: planId,
+      created_at: new Date().toISOString(),
+      phases: phaseInputs,
+      client: plan.client,
+      project: plan.project,
+      runtime: plan.runtime,
+      runtime_config: plan.runtime_config,
+    };
+
+    const templatesDir = join(this.config.data_dir, 'templates');
+    if (!existsSync(templatesDir)) mkdirSync(templatesDir, { recursive: true });
+    writeFileSync(join(templatesDir, `${templateName}.json`), JSON.stringify(template, null, 2));
+
+    return template;
+  }
+
+  templateList(): PlanTemplate[] {
+    const templatesDir = join(this.config.data_dir, 'templates');
+    if (!existsSync(templatesDir)) return [];
+
+    const files = readdirSync(templatesDir).filter(f => f.endsWith('.json'));
+    return files.map(f => {
+      const content = readFileSync(join(templatesDir, f), 'utf-8');
+      return JSON.parse(content) as PlanTemplate;
+    });
+  }
+
+  planFromTemplate(templateName: string, planName: string, overrides?: { client?: string; project?: string; runtime?: any; runtime_config?: Record<string, any> }): Plan {
+    const templatesDir = join(this.config.data_dir, 'templates');
+    const filePath = join(templatesDir, `${templateName}.json`);
+    if (!existsSync(filePath)) throw new Error(`Template not found: ${templateName}`);
+
+    const template: PlanTemplate = JSON.parse(readFileSync(filePath, 'utf-8'));
+
+    const input: PlanInput = {
+      name: planName,
+      description: template.description,
+      phases: template.phases,
+      client: overrides?.client || template.client,
+      project: overrides?.project || template.project,
+      runtime: overrides?.runtime || template.runtime,
+      runtime_config: overrides?.runtime_config || template.runtime_config,
+    };
+
+    return this.createPlan(input);
   }
 
   // ─── Get Plan ─────────────────────────────────────────
@@ -180,7 +554,7 @@ export class PlanEngine {
     return this.db.getPlanLog(id);
   }
 
-  // ─── Plan Execution ───────────────────────────────────
+  // ─── Plan Execution (legacy, used by executePlanAuto) ──
 
   private async executePlan(plan: Plan): Promise<void> {
     await this.progress.planStarted(plan);
@@ -432,6 +806,49 @@ export class PlanEngine {
   }
 
   // ─── Utilities ────────────────────────────────────────
+
+  private logPlanEvent(planId: string, event: string, message: string, phaseId?: string, taskId?: string): void {
+    this.db.logPlanEvent({
+      plan_id: planId,
+      phase_id: phaseId,
+      task_id: taskId,
+      event,
+      message,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  private async clawckLogTask(task: PlanTask, summary: string): Promise<void> {
+    try {
+      const url = `${this.config.clawck.url}/api/start`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task: task.name,
+          project: this.db.getPlanById(task.plan_id)?.project || 'overclawck',
+          client: this.db.getPlanById(task.plan_id)?.client || 'default',
+          category: this.config.clawck.default_category,
+          agent: 'overclawck-task',
+          tags: ['overclawck', 'auto-log'],
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json() as any;
+        if (data.id) {
+          await fetch(`${this.config.clawck.url}/api/stop`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: data.id,
+              status: 'completed',
+              summary: summary.substring(0, 500),
+            }),
+          });
+        }
+      }
+    } catch {}
+  }
 
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));

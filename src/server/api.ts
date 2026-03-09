@@ -26,7 +26,7 @@ export async function createServer(config: Partial<OverClawckConfig> = {}): Prom
   // ─── Health ─────────────────────────────────────────────
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', version: '0.2.0', engine_running: engine.isRunning });
+    res.json({ status: 'ok', version: '0.2.2', engine_running: engine.isRunning });
   });
 
   app.get('/api/stats', (_req, res) => {
@@ -206,6 +206,106 @@ export async function createServer(config: Partial<OverClawckConfig> = {}): Prom
 
   app.get('/api/plans/:id/log', (req, res) => {
     res.json(engine.getPlanLog(req.params.id));
+  });
+
+  // ─── v0.2.2: Task Lifecycle Endpoints ────────────────────
+
+  app.post('/api/tasks/:id/start', async (req, res) => {
+    try {
+      const task = await engine.taskStart(req.params.id);
+      res.json(task);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/tasks/:id/complete', async (req, res) => {
+    try {
+      const task = await engine.taskComplete(req.params.id, req.body.summary);
+      res.json(task);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/tasks/:id/fail', async (req, res) => {
+    try {
+      const task = await engine.taskFail(req.params.id, req.body.reason);
+      res.json(task);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/tasks/:id/skip', async (req, res) => {
+    try {
+      const task = await engine.taskSkip(req.params.id, req.body.reason);
+      res.json(task);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/tasks/:id/note', async (req, res) => {
+    try {
+      await engine.taskNote(req.params.id, req.body.note);
+      res.json({ ok: true });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ─── v0.2.2: Plan Lifecycle Endpoints ────────────────────
+
+  app.get('/api/plans/:id/review', (req, res) => {
+    const review = engine.reviewPlan(req.params.id);
+    if (!review) return res.status(404).json({ error: 'Plan not found' });
+    res.json(review);
+  });
+
+  app.post('/api/plans/:id/complete', async (req, res) => {
+    try {
+      const plan = await engine.completePlan(req.params.id, req.body.summary);
+      res.json(plan);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/plans/:id/snapshot', (req, res) => {
+    try {
+      const snap = engine.snapshot(req.params.id);
+      res.json(snap);
+    } catch (err: any) {
+      res.status(404).json({ error: err.message });
+    }
+  });
+
+  // ─── v0.2.2: Template Endpoints ──────────────────────────
+
+  app.post('/api/templates', (req, res) => {
+    try {
+      const template = engine.templateSave(req.body.plan_id, req.body.name);
+      res.status(201).json(template);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/templates', (_req, res) => {
+    res.json(engine.templateList());
+  });
+
+  app.post('/api/plans/from-template', (req, res) => {
+    try {
+      const plan = engine.planFromTemplate(req.body.template_name, req.body.plan_name, {
+        client: req.body.client,
+        project: req.body.project,
+      });
+      res.status(201).json(plan);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   return { app, engine };

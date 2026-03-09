@@ -1,7 +1,7 @@
 {
   "name": "overclawck",
-  "version": "0.2.1",
-  "description": "⚡🦀 Autonomous job queue for AI agents. OverClock your digital employees.",
+  "version": "0.2.2",
+  "description": "⚡🦀 Structured operating methodology for AI agents. Plan → Execute → Review → Report → Template.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
@@ -23,6 +23,9 @@
     "mcp",
     "autonomous",
     "orchestration",
+    "methodology",
+    "plan-execute-review",
+    "task-lifecycle",
     "openclaw",
     "claude-code",
     "overclawck",
@@ -60,6 +63,7 @@
   "files": [
     "dist/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "PHILOSOPHY.md"
   ]
 }

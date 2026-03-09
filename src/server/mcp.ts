@@ -1,6 +1,6 @@
 /**
  * ⚡🦀 OverClawck — MCP Server (stdio)
- * Lets AI agents queue, manage, and monitor jobs.
+ * Structured operating methodology for AI agents. Plan → Execute → Review → Report → Template.
  */
 
 import { OverClawck } from '../core/overclawck';
@@ -171,7 +171,7 @@ const TOOLS = [
   },
   {
     name: 'overclawck_approve_plan',
-    description: 'Approve a draft plan and begin autonomous execution. Phases execute sequentially, tasks within phases execute in parallel.',
+    description: 'Approve a draft plan. The plan moves to "approved" status. Use task lifecycle tools (task_start, task_complete, task_fail, task_skip) to drive execution.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -215,6 +215,131 @@ const TOOLS = [
       required: ['id'],
     },
   },
+  // v0.2.2: Task lifecycle tools
+  {
+    name: 'overclawck_task_start',
+    description: 'Start a pending task. Auto-transitions phase and plan to running if needed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Task ID' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_task_complete',
+    description: 'Complete a running task with an optional summary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Task ID' },
+        summary: { type: 'string', description: 'Completion summary' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_task_fail',
+    description: 'Fail a running task with an optional reason.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Task ID' },
+        reason: { type: 'string', description: 'Failure reason' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_task_skip',
+    description: 'Skip a pending task with an optional reason.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Task ID' },
+        reason: { type: 'string', description: 'Skip reason' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_task_note',
+    description: 'Add a note to a task (logged in plan_log).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Task ID' },
+        note: { type: 'string', description: 'Note text' },
+      },
+      required: ['id', 'note'],
+    },
+  },
+  {
+    name: 'overclawck_review_plan',
+    description: 'Review plan progress — returns structured checklist with completion percentage.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Plan ID' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_complete_plan',
+    description: 'Complete a plan, generate postcomp report, and notify.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Plan ID' },
+        summary: { type: 'string', description: 'Completion summary' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_snapshot',
+    description: 'Get a point-in-time snapshot of plan progress with formatted text output.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Plan ID' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'overclawck_template_save',
+    description: 'Save a plan as a reusable template.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        plan_id: { type: 'string', description: 'Plan ID to save as template' },
+        name: { type: 'string', description: 'Template name' },
+      },
+      required: ['plan_id', 'name'],
+    },
+  },
+  {
+    name: 'overclawck_template_list',
+    description: 'List all saved plan templates.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'overclawck_plan_from_template',
+    description: 'Create a new plan from a saved template.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        template_name: { type: 'string', description: 'Template name' },
+        plan_name: { type: 'string', description: 'Name for the new plan' },
+        client: { type: 'string', description: 'Override client' },
+        project: { type: 'string', description: 'Override project' },
+      },
+      required: ['template_name', 'plan_name'],
+    },
+  },
 ];
 
 export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Promise<void> {
@@ -239,7 +364,7 @@ export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Pr
           result: {
             protocolVersion: '2024-11-05',
             capabilities: { tools: {} },
-            serverInfo: { name: 'overclawck', version: '0.2.0' },
+            serverInfo: { name: 'overclawck', version: '0.2.2' },
           },
         });
         break;
@@ -359,7 +484,7 @@ export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Pr
 
             case 'overclawck_approve_plan': {
               const plan = await engine.approvePlan(args.id);
-              result = `⚡ Plan approved and running!\n\nID: ${plan.id}\nName: ${plan.name}\nStatus: ${plan.status}\n\nExecution has begun. Track with overclawck_plan_status.`;
+              result = `⚡ Plan approved!\n\nID: ${plan.id}\nName: ${plan.name}\nStatus: ${plan.status}\n\nUse task lifecycle tools to drive execution.`;
               break;
             }
 
@@ -403,6 +528,94 @@ export async function startMCPServer(config: Partial<OverClawckConfig> = {}): Pr
             case 'overclawck_cancel_plan': {
               const plan = engine.cancelPlan(args.id);
               result = plan ? `🚫 Cancelled: ${plan.name}` : `❌ Plan not found: ${args.id}`;
+              break;
+            }
+
+            // v0.2.2: Task lifecycle
+            case 'overclawck_task_start': {
+              const task = await engine.taskStart(args.id);
+              result = `⚡ Task started: ${task.name} [${task.id.substring(0, 8)}]\nStatus: ${task.status}`;
+              break;
+            }
+
+            case 'overclawck_task_complete': {
+              const task = await engine.taskComplete(args.id, args.summary);
+              result = `✅ Task completed: ${task.name} [${task.id.substring(0, 8)}]${args.summary ? '\nSummary: ' + args.summary : ''}`;
+              break;
+            }
+
+            case 'overclawck_task_fail': {
+              const task = await engine.taskFail(args.id, args.reason);
+              result = `❌ Task failed: ${task.name} [${task.id.substring(0, 8)}]${args.reason ? '\nReason: ' + args.reason : ''}`;
+              break;
+            }
+
+            case 'overclawck_task_skip': {
+              const task = await engine.taskSkip(args.id, args.reason);
+              result = `⏭ Task skipped: ${task.name} [${task.id.substring(0, 8)}]${args.reason ? '\nReason: ' + args.reason : ''}`;
+              break;
+            }
+
+            case 'overclawck_task_note': {
+              await engine.taskNote(args.id, args.note);
+              result = `📝 Note added to task ${args.id.substring(0, 8)}`;
+              break;
+            }
+
+            case 'overclawck_review_plan': {
+              const review = engine.reviewPlan(args.id);
+              if (!review) { result = `❌ Plan not found: ${args.id}`; break; }
+              result = `⚡🦀 Plan Review: ${review.plan.name}\nStatus: ${review.plan.status}\nProgress: ${review.completion_pct}%\n\n` +
+                review.phases.map(({ phase, tasks }) => {
+                  const icon = phase.status === 'completed' ? '✅' : phase.status === 'failed' ? '❌' : phase.status === 'running' ? '⏱️' : '⏳';
+                  return `${icon} ${phase.name} [${phase.status}]\n` +
+                    tasks.map(t => {
+                      const tIcon = t.status === 'completed' ? '✅' : t.status === 'failed' ? '❌' : t.status === 'running' ? '⏱️' : t.status === 'skipped' ? '⏭' : '⏳';
+                      const summ = t.summary ? ` — ${t.summary.substring(0, 80)}` : '';
+                      return `  ${tIcon} ${t.name} [${t.status}]${summ}`;
+                    }).join('\n');
+                }).join('\n\n');
+              break;
+            }
+
+            case 'overclawck_complete_plan': {
+              const plan = await engine.completePlan(args.id, args.summary);
+              const report = plan.postcomp_report ? JSON.parse(plan.postcomp_report) : null;
+              result = `⚡ Plan completed: ${plan.name}`;
+              if (report) {
+                result += `\n\nTasks: ${report.tasks_completed}/${report.total_tasks} completed, ${report.tasks_failed} failed, ${report.tasks_skipped} skipped`;
+                result += `\nDuration: ${report.total_duration_minutes}m`;
+                result += `\nCost: $${report.total_cost_usd.toFixed(2)}`;
+              }
+              break;
+            }
+
+            case 'overclawck_snapshot': {
+              const snap = engine.snapshot(args.id);
+              result = snap.formatted;
+              break;
+            }
+
+            case 'overclawck_template_save': {
+              const template = engine.templateSave(args.plan_id, args.name);
+              result = `⚡ Template saved: ${template.name}\nPhases: ${template.phases.length}\nFrom plan: ${args.plan_id.substring(0, 8)}`;
+              break;
+            }
+
+            case 'overclawck_template_list': {
+              const templates = engine.templateList();
+              if (templates.length === 0) { result = 'No templates found.'; break; }
+              result = `📋 Templates (${templates.length}):\n\n${templates.map(t => `📄 ${t.name} — ${t.phases.length} phases`).join('\n')}`;
+              break;
+            }
+
+            case 'overclawck_plan_from_template': {
+              const plan = engine.planFromTemplate(args.template_name, args.plan_name, {
+                client: args.client,
+                project: args.project,
+              });
+              const detail = engine.getPlan(plan.id)!;
+              result = `⚡ Plan created from template!\n\nID: ${plan.id}\nName: ${plan.name}\nTemplate: ${args.template_name}\nPhases: ${detail.phases.length}\nTasks: ${detail.tasks.length}\n\nNext: approve plan with overclawck_approve_plan`;
               break;
             }
 
