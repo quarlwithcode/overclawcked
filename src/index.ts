@@ -10,6 +10,7 @@ export { OverClawck } from './core/overclawck';
 export { OverClawckDB } from './core/database';
 export { RuntimeExecutor } from './core/executor';
 export { PlanEngine } from './core/planner';
+export { ShiftEngine } from './core/shifts';
 export { ProgressStreamer } from './core/progress';
 export { createServer, startServer } from './server/api';
 export { startMCPServer } from './server/mcp';

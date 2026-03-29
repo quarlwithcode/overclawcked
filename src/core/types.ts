@@ -464,3 +464,105 @@ export const DEFAULT_CONFIG: OverClawckConfig = {
 
 export const JOB_PRIORITIES: JobPriority[] = ['critical', 'high', 'medium', 'low'];
 export const RUNTIME_TYPES: RuntimeType[] = ['openclaw', 'claude-code', 'gemini-cli', 'codex-cli', 'shell', 'http'];
+
+// ─── Shift Types ─────────────────────────────────────────
+
+export type ShiftStatus = 'idle' | 'active' | 'completed';
+export type ShiftItemStatus = 'queued' | 'running' | 'completed' | 'failed' | 'skipped';
+export type ShiftItemPriority = 'critical' | 'high' | 'medium' | 'low';
+
+export interface Shift {
+  /** Globally unique shift ID (UUID v4) */
+  id: string;
+  /** Human-readable shift name (e.g. 'overnight', 'morning-sprint') */
+  name: string;
+  /** Start time in HH:MM format (24h) */
+  start_time: string;
+  /** End time in HH:MM format (24h, can wrap midnight) */
+  end_time: string;
+  /** IANA timezone (e.g. 'America/New_York') */
+  timezone: string;
+  /** Current shift status */
+  status: ShiftStatus;
+  /** ISO 8601 — when the shift was created */
+  created_at: string;
+  /** ISO 8601 — when the shift last ran */
+  last_run_at: string | null;
+  /** JSON serialized ShiftReport from last run */
+  last_report: string;
+  /** Whether the shift is enabled for scheduling */
+  enabled: boolean;
+  /** Delivery channel (e.g. 'discord') */
+  delivery_channel: string;
+  /** Delivery target (e.g. 'channel:1417478640366649466') */
+  delivery_target: string;
+}
+
+export interface ShiftItem {
+  /** Globally unique item ID (UUID v4) */
+  id: string;
+  /** Parent shift ID */
+  shift_id: string;
+  /** Optional link to existing plan */
+  plan_id: string;
+  /** Task description */
+  name: string;
+  /** What to execute */
+  prompt: string;
+  /** Priority level */
+  priority: ShiftItemPriority;
+  /** Current status */
+  status: ShiftItemStatus;
+  /** ISO 8601 — when the item was queued */
+  created_at: string;
+  /** ISO 8601 — when execution started */
+  started_at: string | null;
+  /** ISO 8601 — when execution completed */
+  completed_at: string | null;
+  /** Execution summary */
+  summary: string;
+  /** Runtime used for execution */
+  runtime: string;
+}
+
+export interface ShiftReport {
+  /** Shift ID */
+  shift_id: string;
+  /** Shift name */
+  shift_name: string;
+  /** ISO 8601 — when the shift started */
+  started_at: string;
+  /** ISO 8601 — when the shift completed */
+  completed_at: string;
+  /** Total duration in minutes */
+  duration_minutes: number;
+  /** Number of items completed */
+  items_completed: number;
+  /** Number of items failed */
+  items_failed: number;
+  /** Number of items skipped */
+  items_skipped: number;
+  /** Total items in shift */
+  total_items: number;
+  /** Per-item summaries */
+  item_summaries: Array<{ name: string; status: string; summary: string; duration_minutes: number }>;
+  /** Human-readable formatted report */
+  formatted: string;
+}
+
+export interface ShiftInput {
+  name: string;
+  start_time: string;
+  end_time: string;
+  timezone?: string;
+  delivery_channel?: string;
+  delivery_target?: string;
+}
+
+export interface QueueShiftItemInput {
+  name: string;
+  prompt: string;
+  priority?: ShiftItemPriority;
+  runtime?: string;
+  plan_id?: string;
+}

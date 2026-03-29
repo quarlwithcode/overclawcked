@@ -6,7 +6,7 @@
 import initSqlJs from 'sql.js';
 import path from 'path';
 import fs from 'fs';
-import { Job, JobStatus, JobPriority, QueueStats, JobHistoryRow, OverClawckConfig, DEFAULT_CONFIG, Plan, Phase, PlanTask, ProgressEvent } from './types';
+import { Job, JobStatus, JobPriority, QueueStats, JobHistoryRow, OverClawckConfig, DEFAULT_CONFIG, Plan, Phase, PlanTask, ProgressEvent, Shift, ShiftItem } from './types';
 
 export class OverClawckDB {
   private db!: any;
@@ -166,6 +166,42 @@ export class OverClawckDB {
       FOREIGN KEY (job_id) REFERENCES jobs(id)
     )`);
     this.db.run(`CREATE INDEX IF NOT EXISTS idx_joblog_job ON job_log(job_id)`);
+
+    // v0.2.3: Shift tables
+    this.db.run(`CREATE TABLE IF NOT EXISTS shifts (
+      id TEXT PRIMARY KEY,
+      name TEXT UNIQUE NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      timezone TEXT NOT NULL DEFAULT 'America/New_York',
+      status TEXT NOT NULL DEFAULT 'idle',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_run_at TEXT,
+      last_report TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      delivery_channel TEXT NOT NULL DEFAULT '',
+      delivery_target TEXT NOT NULL DEFAULT ''
+    )`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_shifts_name ON shifts(name)`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_shifts_status ON shifts(status)`);
+
+    this.db.run(`CREATE TABLE IF NOT EXISTS shift_items (
+      id TEXT PRIMARY KEY,
+      shift_id TEXT NOT NULL,
+      plan_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      priority TEXT NOT NULL DEFAULT 'medium',
+      status TEXT NOT NULL DEFAULT 'queued',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      started_at TEXT,
+      completed_at TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      runtime TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY (shift_id) REFERENCES shifts(id)
+    )`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_shiftitems_shift ON shift_items(shift_id)`);
+    this.db.run(`CREATE INDEX IF NOT EXISTS idx_shiftitems_status ON shift_items(status)`);
 
     this.save();
   }
@@ -815,6 +851,188 @@ export class OverClawckDB {
       started_at: row.started_at || null,
       completed_at: row.completed_at || null,
       summary: row.summary || '',
+    };
+  }
+
+  // ─── Shift CRUD ────────────────────────────────────────
+
+  insertShift(shift: Shift): Shift {
+    this.db.run(
+      `INSERT INTO shifts (id, name, start_time, end_time, timezone, status, created_at, last_run_at, last_report, enabled, delivery_channel, delivery_target)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [shift.id, shift.name, shift.start_time, shift.end_time, shift.timezone, shift.status, shift.created_at, shift.last_run_at, shift.last_report, shift.enabled ? 1 : 0, shift.delivery_channel, shift.delivery_target]
+    );
+    this.save();
+    return shift;
+  }
+
+  updateShift(id: string, updates: Partial<Shift>): Shift | null {
+    const existing = this.getShiftById(id);
+    if (!existing) return null;
+
+    const fields: string[] = [];
+    const values: any[] = [];
+
+    const map: Record<string, (v: any) => any> = {
+      name: v => v, start_time: v => v, end_time: v => v,
+      timezone: v => v, status: v => v,
+      last_run_at: v => v, last_report: v => v,
+      enabled: v => v ? 1 : 0,
+      delivery_channel: v => v, delivery_target: v => v,
+    };
+
+    for (const [key, transform] of Object.entries(map)) {
+      if ((updates as any)[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        values.push(transform((updates as any)[key]));
+      }
+    }
+    if (fields.length === 0) return existing;
+
+    values.push(id);
+    this.db.run(`UPDATE shifts SET ${fields.join(', ')} WHERE id = ?`, values);
+    this.save();
+    return this.getShiftById(id);
+  }
+
+  getShiftById(id: string): Shift | null {
+    const stmt = this.db.prepare('SELECT * FROM shifts WHERE id = ?');
+    stmt.bind([id]);
+    if (stmt.step()) { const row = stmt.getAsObject(); stmt.free(); return this.rowToShift(row); }
+    stmt.free();
+    return null;
+  }
+
+  getShiftByName(name: string): Shift | null {
+    const stmt = this.db.prepare('SELECT * FROM shifts WHERE name = ?');
+    stmt.bind([name]);
+    if (stmt.step()) { const row = stmt.getAsObject(); stmt.free(); return this.rowToShift(row); }
+    stmt.free();
+    return null;
+  }
+
+  queryShifts(filters: { status?: string; enabled?: boolean; limit?: number } = {}): Shift[] {
+    const conds: string[] = [];
+    const params: any[] = [];
+    if (filters.status) { conds.push('status = ?'); params.push(filters.status); }
+    if (filters.enabled !== undefined) { conds.push('enabled = ?'); params.push(filters.enabled ? 1 : 0); }
+    const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const results: Shift[] = [];
+    const stmt = this.db.prepare(`SELECT * FROM shifts ${where} ORDER BY created_at DESC LIMIT ${filters.limit || 200}`);
+    if (params.length > 0) stmt.bind(params);
+    while (stmt.step()) results.push(this.rowToShift(stmt.getAsObject()));
+    stmt.free();
+    return results;
+  }
+
+  deleteShift(id: string): boolean {
+    const existing = this.getShiftById(id);
+    if (!existing) return false;
+    this.db.run('DELETE FROM shift_items WHERE shift_id = ?', [id]);
+    this.db.run('DELETE FROM shifts WHERE id = ?', [id]);
+    this.save();
+    return true;
+  }
+
+  private rowToShift(row: any): Shift {
+    return {
+      id: row.id,
+      name: row.name,
+      start_time: row.start_time,
+      end_time: row.end_time,
+      timezone: row.timezone || 'America/New_York',
+      status: row.status,
+      created_at: row.created_at,
+      last_run_at: row.last_run_at || null,
+      last_report: row.last_report || '',
+      enabled: Boolean(row.enabled),
+      delivery_channel: row.delivery_channel || '',
+      delivery_target: row.delivery_target || '',
+    };
+  }
+
+  // ─── ShiftItem CRUD ────────────────────────────────────
+
+  insertShiftItem(item: ShiftItem): ShiftItem {
+    this.db.run(
+      `INSERT INTO shift_items (id, shift_id, plan_id, name, prompt, priority, status, created_at, started_at, completed_at, summary, runtime)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [item.id, item.shift_id, item.plan_id, item.name, item.prompt, item.priority, item.status, item.created_at, item.started_at, item.completed_at, item.summary, item.runtime]
+    );
+    this.save();
+    return item;
+  }
+
+  updateShiftItem(id: string, updates: Partial<ShiftItem>): ShiftItem | null {
+    const existing = this.getShiftItemById(id);
+    if (!existing) return null;
+
+    const fields: string[] = [];
+    const values: any[] = [];
+
+    const map: Record<string, (v: any) => any> = {
+      plan_id: v => v, name: v => v, prompt: v => v,
+      priority: v => v, status: v => v,
+      started_at: v => v, completed_at: v => v,
+      summary: v => v, runtime: v => v,
+    };
+
+    for (const [key, transform] of Object.entries(map)) {
+      if ((updates as any)[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        values.push(transform((updates as any)[key]));
+      }
+    }
+    if (fields.length === 0) return existing;
+
+    values.push(id);
+    this.db.run(`UPDATE shift_items SET ${fields.join(', ')} WHERE id = ?`, values);
+    this.save();
+    return this.getShiftItemById(id);
+  }
+
+  getShiftItemById(id: string): ShiftItem | null {
+    const stmt = this.db.prepare('SELECT * FROM shift_items WHERE id = ?');
+    stmt.bind([id]);
+    if (stmt.step()) { const row = stmt.getAsObject(); stmt.free(); return this.rowToShiftItem(row); }
+    stmt.free();
+    return null;
+  }
+
+  getShiftItemsByShift(shiftId: string, status?: string): ShiftItem[] {
+    const results: ShiftItem[] = [];
+    const sql = status
+      ? 'SELECT * FROM shift_items WHERE shift_id = ? AND status = ? ORDER BY CASE priority WHEN \'critical\' THEN 0 WHEN \'high\' THEN 1 WHEN \'medium\' THEN 2 WHEN \'low\' THEN 3 END, created_at ASC'
+      : 'SELECT * FROM shift_items WHERE shift_id = ? ORDER BY CASE priority WHEN \'critical\' THEN 0 WHEN \'high\' THEN 1 WHEN \'medium\' THEN 2 WHEN \'low\' THEN 3 END, created_at ASC';
+    const stmt = this.db.prepare(sql);
+    stmt.bind(status ? [shiftId, status] : [shiftId]);
+    while (stmt.step()) results.push(this.rowToShiftItem(stmt.getAsObject()));
+    stmt.free();
+    return results;
+  }
+
+  deleteShiftItem(id: string): boolean {
+    const existing = this.getShiftItemById(id);
+    if (!existing) return false;
+    this.db.run('DELETE FROM shift_items WHERE id = ?', [id]);
+    this.save();
+    return true;
+  }
+
+  private rowToShiftItem(row: any): ShiftItem {
+    return {
+      id: row.id,
+      shift_id: row.shift_id,
+      plan_id: row.plan_id || '',
+      name: row.name,
+      prompt: row.prompt,
+      priority: row.priority || 'medium',
+      status: row.status,
+      created_at: row.created_at,
+      started_at: row.started_at || null,
+      completed_at: row.completed_at || null,
+      summary: row.summary || '',
+      runtime: row.runtime || '',
     };
   }
 

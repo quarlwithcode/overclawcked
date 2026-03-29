@@ -776,6 +776,390 @@ program
     }, 2000);
   });
 
+// ─── Shift Commands ─────────────────────────────────────
+
+const shiftCmd = program
+  .command('shift')
+  .description('Manage shift time blocks for autonomous work');
+
+shiftCmd
+  .command('create')
+  .description('Create a named shift')
+  .argument('<name>', 'Shift name (e.g., overnight, morning-sprint)')
+  .requiredOption('--start <HH:MM>', 'Start time in HH:MM format (24h)')
+  .requiredOption('--end <HH:MM>', 'End time in HH:MM format (24h)')
+  .option('--tz <timezone>', 'IANA timezone', 'America/New_York')
+  .option('--channel <ch>', 'Delivery channel (e.g., discord)')
+  .option('--to <target>', 'Delivery target (e.g., channel:123)')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    try {
+      const shift = engine.createShift({
+        name,
+        start_time: opts.start,
+        end_time: opts.end,
+        timezone: opts.tz,
+        delivery_channel: opts.channel,
+        delivery_target: opts.to,
+      });
+
+      console.log(`\n  ⚡ Shift created!`);
+      console.log(`  ├─ Name:     ${shift.name}`);
+      console.log(`  ├─ Window:   ${shift.start_time} — ${shift.end_time} (${shift.timezone})`);
+      console.log(`  ├─ Status:   ${shift.status}`);
+      console.log(`  ├─ Enabled:  ${shift.enabled ? 'yes' : 'no'}`);
+      if (shift.delivery_channel) {
+        console.log(`  ├─ Delivery: ${shift.delivery_channel} → ${shift.delivery_target}`);
+      }
+      console.log(`  │`);
+      console.log(`  └─ Queue tasks: overclawck shift queue ${shift.name} <task> <prompt>\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('list')
+  .description('List all shifts')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+    const shifts = engine.listShifts();
+
+    if (shifts.length === 0) {
+      console.log('\n  No shifts found.\n');
+    } else {
+      console.log(`\n  📋 Shifts (${shifts.length}):\n`);
+      for (const s of shifts) {
+        const icon = s.status === 'active' ? '🟢' : s.enabled ? '⚪' : '🔴';
+        const en = s.enabled ? '' : ' [disabled]';
+        console.log(`  ${icon} ${s.name} — ${s.start_time}–${s.end_time} (${s.timezone})${en}`);
+      }
+      console.log('');
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('status')
+  .description('Show shift status')
+  .argument('[name]', 'Shift name (optional, shows all if omitted)')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    if (name) {
+      const shift = engine.getShift(name);
+      if (!shift) {
+        console.error(`  Shift not found: ${name}`);
+        engine.close();
+        return;
+      }
+
+      const items = engine.shiftItems(shift.id);
+      const queued = items.filter(i => i.status === 'queued').length;
+      const inWindow = engine.shiftIsInWindow(shift.id);
+      const nextStart = engine.shiftNextStart(shift.id);
+
+      console.log(`\n  ⚡ Shift: ${shift.name}`);
+      console.log(`  ├─ Window:     ${shift.start_time} — ${shift.end_time} (${shift.timezone})`);
+      console.log(`  ├─ Status:     ${shift.status}`);
+      console.log(`  ├─ Enabled:    ${shift.enabled ? 'yes' : 'no'}`);
+      console.log(`  ├─ In window:  ${inWindow ? 'yes' : 'no'}`);
+      if (nextStart) {
+        console.log(`  ├─ Next start: ${nextStart.toISOString()}`);
+      }
+      console.log(`  ├─ Queued:     ${queued} items`);
+      if (shift.last_run_at) {
+        console.log(`  ├─ Last run:   ${shift.last_run_at}`);
+      }
+      console.log('');
+    } else {
+      const shifts = engine.listShifts();
+      if (shifts.length === 0) {
+        console.log('\n  No shifts found.\n');
+      } else {
+        console.log(`\n  📋 Shift Status:\n`);
+        for (const s of shifts) {
+          const items = engine.shiftItems(s.id);
+          const queued = items.filter(i => i.status === 'queued').length;
+          const icon = s.status === 'active' ? '🟢' : s.enabled ? '⚪' : '🔴';
+          console.log(`  ${icon} ${s.name} [${s.status}] — ${queued} queued`);
+        }
+        console.log('');
+      }
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('delete')
+  .description('Delete a shift')
+  .argument('<name>', 'Shift name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    if (engine.deleteShift(name)) {
+      console.log(`\n  ⚡ Shift deleted: ${name}\n`);
+    } else {
+      console.error(`  Shift not found: ${name}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('enable')
+  .description('Enable a shift')
+  .argument('<name>', 'Shift name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    const shift = engine.enableShift(name);
+    if (shift) {
+      console.log(`\n  ⚡ Shift enabled: ${shift.name}\n`);
+    } else {
+      console.error(`  Shift not found: ${name}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('disable')
+  .description('Disable a shift')
+  .argument('<name>', 'Shift name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    const shift = engine.disableShift(name);
+    if (shift) {
+      console.log(`\n  ⚡ Shift disabled: ${shift.name}\n`);
+    } else {
+      console.error(`  Shift not found: ${name}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('queue')
+  .description('Queue a task to a shift')
+  .argument('<shift-name>', 'Shift name')
+  .argument('<task-name>', 'Task name')
+  .argument('<prompt>', 'Task prompt')
+  .option('-p, --priority <level>', 'Priority: critical, high, medium, low', 'medium')
+  .option('-r, --runtime <type>', 'Runtime: openclaw, claude-code, etc.')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (shiftName, taskName, prompt, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    try {
+      const item = engine.shiftQueue(shiftName, {
+        name: taskName,
+        prompt,
+        priority: opts.priority as any,
+        runtime: opts.runtime,
+      });
+
+      console.log(`\n  ⚡ Task queued to shift "${shiftName}"!`);
+      console.log(`  ├─ Task:     ${item.name}`);
+      console.log(`  ├─ Priority: ${item.priority}`);
+      console.log(`  ├─ Status:   ${item.status}`);
+      console.log(`  └─ ID:       ${item.id.substring(0, 8)}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('items')
+  .description('List items in a shift')
+  .argument('<shift-name>', 'Shift name')
+  .option('-s, --status <status>', 'Filter by status')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (shiftName, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    const items = engine.shiftItems(shiftName, opts.status);
+
+    if (items.length === 0) {
+      console.log(`\n  No items in shift "${shiftName}"${opts.status ? ` with status "${opts.status}"` : ''}.\n`);
+    } else {
+      console.log(`\n  📋 Shift "${shiftName}" items (${items.length}):\n`);
+      for (const i of items) {
+        const icon = i.status === 'completed' ? '✅' : i.status === 'failed' ? '❌' : i.status === 'running' ? '⚡' : i.status === 'skipped' ? '⏭' : '📋';
+        console.log(`  ${icon} ${i.name} [${i.priority}] — ${i.status}`);
+        if (i.summary) {
+          console.log(`     ${i.summary.substring(0, 80)}`);
+        }
+      }
+      console.log('');
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('remove-item')
+  .description('Remove a queued item')
+  .argument('<item-id>', 'Item ID')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (itemId, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    if (engine.shiftRemoveItem(itemId)) {
+      console.log(`\n  ⚡ Item removed: ${itemId.substring(0, 8)}\n`);
+    } else {
+      console.error(`  Item not found: ${itemId}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('start')
+  .description('Manually start a shift')
+  .argument('<name>', 'Shift name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    try {
+      const shift = await engine.shiftStart(name);
+      console.log(`\n  ⚡ Shift started: ${shift.name}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('end')
+  .description('Manually end a shift and generate report')
+  .argument('<name>', 'Shift name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    try {
+      const report = await engine.shiftEnd(name);
+      console.log(`\n${report.formatted}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('report')
+  .description('Show last shift report')
+  .argument('[name]', 'Shift name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    if (name) {
+      const report = engine.shiftReport(name);
+      if (report) {
+        console.log(`\n${report.formatted}\n`);
+      } else {
+        console.log(`\n  No report available for shift "${name}".\n`);
+      }
+    } else {
+      const shifts = engine.listShifts();
+      if (shifts.length === 0) {
+        console.log('\n  No shifts found.\n');
+      } else {
+        for (const s of shifts) {
+          const report = engine.shiftReport(s.name);
+          if (report) {
+            console.log(`\n${report.formatted}`);
+          }
+        }
+        console.log('');
+      }
+    }
+    engine.close();
+  });
+
+shiftCmd
+  .command('install')
+  .description('Output OpenClaw cron commands to install')
+  .argument('<name>', 'Shift name')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (name, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    const shift = engine.getShift(name);
+    if (!shift) {
+      console.error(`  Shift not found: ${name}`);
+      engine.close();
+      return;
+    }
+
+    const commands = engine.shiftInstallCommands(name, path.resolve(opts.dir));
+
+    console.log(`\n  # Install shift "${shift.name}" cron jobs:`);
+    console.log(`  # Window: ${shift.start_time} — ${shift.end_time} (${shift.timezone})\n`);
+    for (const cmd of commands) {
+      console.log(`  ${cmd}`);
+    }
+    console.log('');
+    engine.close();
+  });
+
+// ─── Tonight Command (shorthand) ─────────────────────────
+
+program
+  .command('tonight')
+  .description('Shorthand for: shift queue overnight <task> <prompt>')
+  .argument('<task-name>', 'Task name')
+  .argument('<prompt>', 'Task prompt')
+  .option('-p, --priority <level>', 'Priority: critical, high, medium, low', 'medium')
+  .option('-r, --runtime <type>', 'Runtime: openclaw, claude-code, etc.')
+  .option('-d, --dir <path>', 'Data directory', '.overclawck')
+  .action(async (taskName, prompt, opts) => {
+    const config = loadConfig(opts.dir);
+    const engine = await new OverClawck(config).ready();
+
+    try {
+      // Ensure overnight shift exists
+      const shift = engine.ensureOvernightShift();
+
+      const item = engine.shiftQueue(shift.name, {
+        name: taskName,
+        prompt,
+        priority: opts.priority as any,
+        runtime: opts.runtime,
+      });
+
+      console.log(`\n  ⚡ Task queued to "overnight" shift!`);
+      console.log(`  ├─ Window:   ${shift.start_time} — ${shift.end_time} (${shift.timezone})`);
+      console.log(`  ├─ Task:     ${item.name}`);
+      console.log(`  ├─ Priority: ${item.priority}`);
+      console.log(`  └─ ID:       ${item.id.substring(0, 8)}\n`);
+    } catch (err: any) {
+      console.error(`  Error: ${err.message}`);
+    }
+    engine.close();
+  });
+
 // ─── Helpers ──────────────────────────────────────────────
 
 function loadConfig(dir: string): OverClawckConfig {

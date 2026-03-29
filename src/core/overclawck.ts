@@ -8,10 +8,12 @@ import {
   Job, OverClawckConfig, QueueJobInput, CompleteJobInput,
   JobStatus, DEFAULT_CONFIG, SPEC_VERSION,
   PlanInput, Plan, Phase, PlanTask, ProgressEvent,
+  Shift, ShiftItem, ShiftReport, ShiftInput, QueueShiftItemInput,
 } from './types';
 import { OverClawckDB } from './database';
 import { RuntimeExecutor, ExecutionResult } from './executor';
 import { PlanEngine } from './planner';
+import { ShiftEngine } from './shifts';
 import { ProgressStreamer } from './progress';
 
 export class OverClawck {
@@ -20,6 +22,7 @@ export class OverClawck {
   private executor: RuntimeExecutor;
   private _progress: ProgressStreamer;
   private _planner: PlanEngine | null = null;
+  private _shifter: ShiftEngine | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private activeJobs: Set<string> = new Set();
   private _running = false;
@@ -44,6 +47,13 @@ export class OverClawck {
       this._planner = new PlanEngine(this, this._db, this._progress, this.config);
     }
     return this._planner;
+  }
+
+  get shifter(): ShiftEngine {
+    if (!this._shifter) {
+      this._shifter = new ShiftEngine(this, this._db, this._progress, this.config);
+    }
+    return this._shifter;
   }
 
   // ─── Plan Delegation ──────────────────────────────────
@@ -73,6 +83,25 @@ export class OverClawck {
   templateSave(planId: string, name: string) { return this.planner.templateSave(planId, name); }
   templateList() { return this.planner.templateList(); }
   planFromTemplate(name: string, planName: string, overrides?: any) { return this.planner.planFromTemplate(name, planName, overrides); }
+
+  // ─── Shift Delegation ──────────────────────────────────
+
+  createShift(input: ShiftInput): Shift { return this.shifter.createShift(input); }
+  listShifts(filters?: { status?: string; enabled?: boolean }): Shift[] { return this.shifter.listShifts(filters); }
+  getShift(idOrName: string): Shift | null { return this.shifter.getShift(idOrName); }
+  deleteShift(idOrName: string): boolean { return this.shifter.deleteShift(idOrName); }
+  enableShift(idOrName: string): Shift | null { return this.shifter.enableShift(idOrName); }
+  disableShift(idOrName: string): Shift | null { return this.shifter.disableShift(idOrName); }
+  shiftQueue(shiftIdOrName: string, input: QueueShiftItemInput): ShiftItem { return this.shifter.queueItem(shiftIdOrName, input); }
+  shiftItems(shiftIdOrName: string, status?: string): ShiftItem[] { return this.shifter.listItems(shiftIdOrName, status); }
+  shiftRemoveItem(itemId: string): boolean { return this.shifter.removeItem(itemId); }
+  shiftStart(idOrName: string): Promise<Shift> { return this.shifter.startShift(idOrName); }
+  shiftEnd(idOrName: string): Promise<ShiftReport> { return this.shifter.endShift(idOrName); }
+  shiftReport(idOrName: string): ShiftReport | null { return this.shifter.getReport(idOrName); }
+  shiftIsInWindow(idOrName: string): boolean { return this.shifter.isInWindow(idOrName); }
+  shiftNextStart(idOrName: string): Date | null { return this.shifter.getNextStart(idOrName); }
+  shiftInstallCommands(idOrName: string, dataDir: string): string[] { return this.shifter.getInstallCommands(idOrName, dataDir); }
+  ensureOvernightShift(): Shift { return this.shifter.ensureOvernightShift(); }
 
   // ─── Queue a Job ───────────────────────────────────────
 

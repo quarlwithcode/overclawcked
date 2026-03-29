@@ -1,6 +1,6 @@
 {
   "name": "overclawck",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "⚡🦀 Structured operating methodology for AI agents. Plan → Execute → Review → Report → Template.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
